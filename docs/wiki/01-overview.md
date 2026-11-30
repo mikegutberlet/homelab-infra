@@ -52,7 +52,7 @@ flowchart TB
 | transcode (206) | RicksPortalGun | 192.168.1.55 | 4 / 4 GB / 48 GB + iGPU passthrough | Tdarr node (second worker for the gpu VM's Tdarr server), autoheal, Diun | yes |
 
 The old VMs **113 Servarr** (192.168.1.14, RicksGarage) and **117 Plex** (192.168.1.15, RicksShip) were
-removed on 2026-10-26 after a verified vzdump backup of each (kept on `DeepData_NFS` until about 2026-11-25).
+removed on 2026-10-26 after a verified vzdump backup of each (kept 30 days, deleted by Goobs on 2026-11-30).
 
 ## Service directory
 
