@@ -24,7 +24,7 @@ decision records, runbooks, open items) lives in [`docs/wiki/`](docs/wiki/README
 | ai (205) | RicksShip | 192.168.1.54 | Piper | Open WebUI (no LLM key), AnythingLLM + worker |
 | transcode (206) | RicksPortalGun | 192.168.1.55 | Tdarr node on the Iris Plus 655 iGPU (pinned to the server's version) | |
 
-Old VMs Servarr (113, RicksGarage) and Plex (117, RicksShip) were removed on 2026-10-26; their vzdump backups stay on `DeepData_NFS` until about 2026-11-25.
+Old VMs Servarr (113, RicksGarage) and Plex (117, RicksShip) were removed on 2026-10-26; their 30-day vzdump backups were deleted on 2026-11-30.
 Deferred: Kasm, local Ollama models (until the eGPU), Frigate (no cameras).
 
 ```

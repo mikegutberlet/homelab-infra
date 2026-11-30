@@ -45,10 +45,9 @@ changes on VMs 110, 113 and 117 (113 and 117 since removed).
 Both were removed on 2026-10-26 on Goobs's choice ("Remove both, keep backups 30 days"), after a
 `vzdump --mode stop --compress zstd` of each passed `zstd -t`: `/mnt/pve/DeepData_NFS/dump/vzdump-qemu-113-2026_10_26-11_37_56.vma.zst` (92 GB) and `vzdump-qemu-117-2026_10_26-11_37_57.vma.zst` (91 GB). Removing them freed the
 113 disk on `xfstest` (308 GB qcow2), its stale unused copy on RicksGarage `local-lvm`, and the 117
-disk on `RicksShipXFS` (120 GB qcow2). VM 202's `scsi1` on `xfstest` was not touched. The vzdump
-of 113 holds only its live disk; the unused `local-lvm` copy was not backed up. Restore either one
-with `qmrestore <archive> <id> --storage <storage>` on its old host (113 needs 8 GB of RAM that
-RicksGarage does not have free). Delete the two archives about 2026-11-25. The change log is
+disk on `RicksShipXFS` (120 GB qcow2). VM 202's `scsi1` on `xfstest` was not touched. Goobs
+deleted the two archives on 2026-11-30, after the agreed 30 days, so neither VM can be restored any
+more. The change log is
 `~/HomeLab/changes-2026-10-26.md` on the Mac.
 
 The other old guests (VMs 100, 101, 104, 107, 108, 109, 114, 118 and templates 105, 112, 115) were
