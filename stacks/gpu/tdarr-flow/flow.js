@@ -21,6 +21,8 @@
 //   - Radarr rescans the movie / Sonarr rescans the series afterwards
 //   - frames out of order (2026-11-22): a file whose container shows the frames in storage order is
 //     rebuilt first with the same video and audio bits and correct timestamps (see frameOrderBroken)
+//   - empty first video unit (2026-11-30): an H.264 file that starts with a 1-byte unit is rebuilt
+//     first without it, every other bit the same (see startsWithEmptyUnit)
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -180,6 +182,38 @@ function repairFrameOrder(src, v, dur, work) {
   return '';
 }
 
+// Empty first video unit. "The History of Concrete" (2026-11-30) never started on the Roku. Its first
+// video sample began with a 1-byte SEI unit, and in MP4/MKV the 4-byte length in front of a 1-byte
+// unit is 00 00 00 01, the same bytes as the start code of the other H.264 packaging (Annex B).
+// ffmpeg's MPEG-TS muxer looks at the first packet only, takes the stream for Annex B and skips the
+// conversion, so Plex's remux to HLS (any play where it copies the video but not the audio, such
+// as AAC 5.1 on a Roku) sent undecodable video. 10 of 1,043 H.264 movies had it, YTS/LAMA copies.
+function startsWithEmptyUnit(file, v) {
+  if (v.codec_name !== 'h264' || v.is_avc !== 'true') return false;
+  const r = spawnSync('ffprobe', ['-v', 'error', '-select_streams', `${v.index}`, '-read_intervals', '%+#1',
+    '-show_entries', 'packet=data', '-show_data', '-of', 'default=nw=1', file], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return /^00000000: 0000 0001 /m.test(r.stdout || '');
+}
+
+// Rebuilds src as work (MKV) without re-encoding and without the SEI units. Accepted only when that
+// changed nothing but the first video packet, by the 5 bytes of the empty unit: a file with real SEI
+// data (closed captions, HDR notes) is left alone. Returns '' when work is good, or why not.
+function removeEmptyUnit(src, v, streams, work) {
+  const a = ['-hide_banner', '-nostdin', '-y', '-v', 'error', '-i', src, '-map', `0:${v.index}`, '-map', '0:a?', '-map', '0:s?', '-map', '0:t?', '-c', 'copy'];
+  streams.filter((s) => s.codec_type === 'subtitle').forEach((s, i) => { if (['mov_text', 'webvtt'].includes(s.codec_name)) a.push(`-c:s:${i}`, 'srt'); });
+  a.push('-bsf:v', 'filter_units=remove_types=6', '-map_metadata', '0', '-map_chapters', '0', '-max_muxing_queue_size', '4096', work);
+  const r = spawnSync('nice', ['-n', '10', 'ffmpeg', ...a], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0 || !fs.existsSync(work)) return `remux failed: ${(r.stderr || '').slice(-300)}`;
+  const sizes = (f, st) => rows(f, st, 'packet=size').map((l) => parseInt(l, 10));
+  const was = sizes(src, v.index);
+  const now = sizes(work, 'v:0');
+  const changed = was.filter((n, i) => n !== now[i]).length;
+  if (was.length !== now.length) return `${now.length} video packets for ${was.length}`;
+  if (changed !== 1 || was[0] - now[0] !== 5) return `${changed} of ${was.length} video packets would change (the file has other SEI data)`;
+  if (startsWithEmptyUnit(work, { codec_name: 'h264', is_avc: 'true', index: 'v:0' })) return 'still starts with a 1-byte unit';
+  return '';
+}
+
 module.exports = async (args) => {
   const src = args.inputFileObj._id;
   const skip = (why) => { args.jobLog(`skip: ${why}`); log([src, '', '', '', `skip: ${why}`]); return { outputFileObj: args.inputFileObj, outputNumber: 2, variables: args.variables }; };
@@ -251,9 +285,12 @@ module.exports = async (args) => {
     return { outputFileObj: { _id: dest }, outputNumber: 1, variables: args.variables };
   };
 
-  if (frameOrderBroken(src, v.index)) {
+  // Lossless repairs come before every size rule: a file that plays wrong is fixed whatever its bitrate.
+  const repair = frameOrderBroken(src, v.index) ? { bad: 'frames out of order', done: 'frame order repaired', run: () => repairFrameOrder(src, v, dur, work) }
+    : startsWithEmptyUnit(src, v) ? { bad: 'empty first video unit', done: 'empty first video unit removed', run: () => removeEmptyUnit(src, v, streams, work) } : null;
+  if (repair) {
     const t0 = Date.now();
-    let why = repairFrameOrder(src, v, dur, work);
+    let why = repair.run();
     const secs = Math.round((Date.now() - t0) / 1000);
     if (!why) {
       const out = probe(work);
@@ -264,12 +301,12 @@ module.exports = async (args) => {
     }
     if (why) {
       fs.rmSync(work, { force: true });
-      log([src, size, '', secs, `FRAMES OUT OF ORDER, not repaired: ${why}`]);
-      return skip(`frames out of order, not repaired: ${why}`);
+      log([src, size, '', secs, `${repair.bad.toUpperCase()}, not repaired: ${why}`]);
+      return skip(`${repair.bad}, not repaired: ${why}`);
     }
     const newSize = fs.statSync(work).size;
-    if (args.dryRun) { log([src, size, newSize, secs, `dry run ok (frame order repaired); output left at ${work}`]); return { outputFileObj: { _id: work }, outputNumber: 3, variables: args.variables }; }
-    return replace(newSize, secs, 'frame order repaired');
+    if (args.dryRun) { log([src, size, newSize, secs, `dry run ok (${repair.done}); output left at ${work}`]); return { outputFileObj: { _id: work }, outputNumber: 3, variables: args.variables }; }
+    return replace(newSize, secs, repair.done);
   }
 
   const mbMin = size / 1e6 / (dur / 60);
