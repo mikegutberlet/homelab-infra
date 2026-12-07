@@ -387,3 +387,4 @@ module.exports = async (args) => {
 
   return replace(newSize, secs, `${Math.round(100 - newSize * 100 / size)}% smaller`);
 };
+module.exports.copyThrottled = copyThrottled; // for the playability test (stacks/gpu/playcheck)
