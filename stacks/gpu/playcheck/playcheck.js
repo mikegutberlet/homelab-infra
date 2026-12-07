@@ -95,7 +95,8 @@ function probe(file) {
 function decode(input, pre = []) {
   const r = run('ffmpeg', ['-hide_banner', '-nostdin', '-v', 'error', ...pre, '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-f', 'null', '-', '-progress', 'pipe:1']);
   const frames = Number(((r.stdout || '').match(/^frame=\s*(\d+)/gm) || ['frame=0']).pop().replace(/\D/g, ''));
-  return { frames, errs: lines(r.stderr).length, failed: r.status !== 0 };
+  const errs = lines(r.stderr);
+  return { frames, errs: errs.length, failed: r.status !== 0, said: errs.length ? `${errs.length} error lines, first: ${errs[0].trim().slice(0, 120)}` : 'no error lines' };
 }
 
 // {fails: reasons the file has to be replaced, notes: worth knowing, fps}
@@ -125,8 +126,8 @@ function fileChecks(file, release) {
   for (const [where, at] of [['start', 0], ['middle', dur / 2], ['end', Math.max(0, dur - 30)]]) {
     const d = decode(file, ['-ss', `${at}`, '-t', '8']);
     const want = Math.min(8, dur - at) * fps / 2;
-    if (d.failed || d.frames < want || d.errs >= 10) fails.push(`decode errors at the ${where} (${d.frames} frames, ${d.errs} error lines)`);
-    else if (d.errs) notes.push(`${d.errs} decode warnings at the ${where}`);
+    if (d.failed || d.frames < want || d.errs >= 10) fails.push(`decode errors at the ${where} (${d.frames} frames, ${d.said})`);
+    else if (d.errs) notes.push(`decode warnings at the ${where} (${d.said})`);
   }
   return { fails, notes, fps };
 }
@@ -168,7 +169,7 @@ async function streamTest(c, item, fps) {
     fs.writeFileSync(out, Buffer.concat(parts));
     const width = ((probe(out).streams || []).find((s) => s.codec_type === 'video') || {}).width || 0;
     const got = decode(out);
-    if (!width || got.failed || got.frames < secs * fps / 2 || got.errs >= 10) return { how, fail: `${got.frames} frames decoded from ${Math.round(secs)} s of stream (${got.errs} error lines)` };
+    if (!width || got.failed || got.frames < secs * fps / 2 || got.errs >= 10) return { how, fail: `${got.frames} frames decoded from ${Math.round(secs)} s of stream (${got.said})` };
     return { how };
   } finally {
     await plex(`${base}/stop?session=${sid}`, h, true).catch(() => {});
