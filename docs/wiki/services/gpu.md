@@ -101,6 +101,16 @@ Curated home rows come from the Home Screen Companion plugin, fed by the home-ro
 | Settings decided | See [Media library projects](../06-media-library.md#tdarr-settings) |
 | Health | No Compose healthcheck; no Kuma monitor yet |
 
+## Playcheck
+
+| | |
+| --- | --- |
+| Purpose | Tests every Radarr/Sonarr import for playback on a Roku, a web browser and an Android phone, repairs what the Tdarr flow can repair and has anything else replaced; see [Playability test](../06-media-library.md#playability-test-for-new-downloads) |
+| Image | `ghcr.io/haveagitgat/tdarr:3.04.00` with `node /playcheck/playcheck.js` as the entrypoint (its ffmpeg, mkvmerge and node, so the flow's repairs behave as in Tdarr); host network for Plex on 127.0.0.1:32400 |
+| Data | `/opt/appdata/playcheck` (`playcheck.tsv`, `state.json`); work files in `/opt/appdata/transcode/playcheck` on local disk |
+| Media mount | `/mnt/nfs/Media` read-write and `/mnt/nfs/to-delete`, as Tdarr: it moves failed files to `to-delete/playcheck/<day>/` |
+| Health | No Compose healthcheck; no Kuma monitor yet |
+
 ## Unmanic
 
 `josh5/unmanic:latest`, port 8888, https://unmanic.tail9af84.ts.net (SSO), `/dev/dri`, library at

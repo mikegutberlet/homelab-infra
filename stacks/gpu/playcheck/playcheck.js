@@ -201,20 +201,26 @@ async function replace(app, ev, file) {
   const stem = path.basename(file, path.extname(file));
   const held = path.join(HOLD, today(), path.relative(MEDIA, dir));
   fs.mkdirSync(held, { recursive: true });
-  for (const name of fs.readdirSync(dir).filter((n) => n.startsWith(`${stem}.`))) {
+  // The video goes last: if a copy fails before it, the file is still in place for the next try.
+  const names = fs.readdirSync(dir).filter((n) => n.startsWith(`${stem}.`)).sort((a, b) => (a === path.basename(file)) - (b === path.basename(file)));
+  for (const name of names) {
     const from = path.join(dir, name);
     const to = path.join(held, name);
     if (spawnSync('cp', ['-p', from, to]).status !== 0 || fs.statSync(to).size !== fs.statSync(from).size) throw new Error(`holding copy failed: ${name}`);
     fs.unlinkSync(from);
   }
+  let stale = '';
   for (let i = 0; ; i++) { // Radarr sometimes answers 500 to the first try
-    try { await arr(app, 'DELETE', `${ARR[app].del}/${rec.id}`); break; } catch (e) { if (i === 2) throw e; await new Promise((r) => setTimeout(r, 5000)); }
+    try { await arr(app, 'DELETE', `${ARR[app].del}/${rec.id}`); break; } catch (e) {
+      if (i === 2) { stale = `; FLAG: ${app} still lists the file (${e.message}), rescan it by hand`; break; }
+      await new Promise((r) => setTimeout(r, 5000));
+    }
   }
   try { await arr(app, 'POST', `history/failed/${ev.id}`); } catch (e) { // no grab on record (manual import): search without a blocklist entry
     await arr(app, 'POST', 'command', app === 'radarr' ? { name: 'MoviesSearch', movieIds: [ev.movieId] } : { name: 'EpisodeSearch', episodeIds: [ev.episodeId] });
-    return `replaced: bad copy held at ${held}, ${app} is searching again (release not blocklisted: ${e.message})`;
+    return `replaced: bad copy held at ${held}, ${app} is searching again (release not blocklisted: ${e.message})${stale}`;
   }
-  return `replaced: bad copy held at ${held}, release blocklisted, ${app} is searching again`;
+  return `replaced: bad copy held at ${held}, release blocklisted, ${app} is searching again${stale}`;
 }
 
 async function handle(app, ev, state) {
@@ -267,10 +273,10 @@ async function pass(state) {
     for (const ev of events.filter((e) => (e.data || {}).importedPath && !state.done.includes(`${app}:${e.id}`))) {
       if (tested.has(ev.data.importedPath)) { delete state.seen[`${app}:${ev.id}`]; state.done.push(`${app}:${ev.id}`); continue; }
       try { tested.add(await handle(app, ev, state)); } catch (e) {
-        // A test that cannot run (Plex or an app down, NAS nearly full) is tried again; the sixth error ends it.
+        // A test that cannot run (Plex or an app down, NAS nearly full) is tried again on the next 5 passes.
         const seen = state.seen[`${app}:${ev.id}`];
         say(`${app}: ${ev.sourceTitle}: error: ${e.message}`);
-        if (seen && ++seen.tries > 6) {
+        if (seen && ++seen.tries > 5) {
           fs.appendFileSync(LOG, `${[new Date().toISOString(), app, ev.sourceTitle, seen.file, `FLAG: not tested: ${e.message}`, ''].join('\t')}\n`);
           delete state.seen[`${app}:${ev.id}`];
           state.done.push(`${app}:${ev.id}`);

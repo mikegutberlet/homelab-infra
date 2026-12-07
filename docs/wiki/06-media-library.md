@@ -72,6 +72,23 @@ pilot (23:32 UTC) to go straight to the full run.
 | Safety nets | First day's originals (about 40 files) moved to `to-delete/2026-10-21/tdarr-originals` instead of deleted (not touched by `tdarr-upkeep`); SSIM spot-check on 3 early outputs; run log under `~/HomeLab/tdarr-review/run/` on the Mac |
 | Mount | Tdarr's `/mnt/nfs/Media` is read-write and `/mnt/nfs/to-delete` is mounted for the holding folder (`stacks/gpu/compose.yaml`, PR #8 merged 2026-10-22); Unmanic stays read-only |
 
+## Playability test for new downloads
+
+Since 2026-12-06 (Goobs: "make sure everything downloaded plays well on my roku, web browsers, and
+android devices") the `playcheck` container on the gpu VM tests every file Radarr or Sonarr imports,
+10 minutes after the import. Code and rules: `stacks/gpu/playcheck/playcheck.js`.
+
+| | |
+| --- | --- |
+| Repairs | The Tdarr flow runs first in repair-only mode: frames out of order and an empty first video unit are rebuilt without re-encoding, the original goes to `to-delete/tdarr-originals/<day>/` like every Tdarr original, and the repaired file is tested on a later pass |
+| File checks | Readable by the apps; has video and a duration; not a disc image, a 3D side-by-side release, HDR or Dolby Vision; 8 seconds decode cleanly at the start, in the middle and near the end. Interlaced video, no English audio and a non-English default track are noted, not failed |
+| Device streams | For a Roku, a web browser and an Android phone it asks Plex for the stream that device gets when the file has to be repackaged (direct play off), fetches the first 10 seconds and checks that they decode with the right number of frames. The Roku test uses Plex's Roku profile plus HEVC and 5.1 AC3/EAC3, as the app does; web and Android use Plex's stock profiles (H.264 + AAC, DASH for the browser), so an HEVC file shows as a video transcode there |
+| A file that fails | Goobs chose automatic replacement (2026-12-06). The file and its subtitle files are moved to `to-delete/playcheck/<day>/` (nothing is deleted, the folder is emptied only on Goobs's word), the Radarr/Sonarr record is removed and the import is marked as failed, which blocklists the release and starts a new search |
+| Limits | At most 2 replacements per movie or episode in 30 days and 5 a day; past that the file stays and the log line says `FLAG`. A file the apps cannot read is flagged, never replaced |
+| Results | One line per file in `/opt/appdata/playcheck/playcheck.tsv` (time, app, release, file, verdict, notes): `sudo grep -v "\tok\t" /opt/appdata/playcheck/playcheck.tsv` shows everything that was not a plain pass |
+| Not covered | Damage in a stretch that is not sampled (only a full decode finds that, and Tdarr does one on the files it converts); Emby (Plex only for now); the real apps' own profiles for web and Android |
+| By hand | `sudo docker exec gpu-playcheck-1 node /playcheck/playcheck.js "<file>"` tests one file and prints the result; it changes nothing. `DRY_RUN: "true"` in the compose file makes the service test and log only |
+
 ## Radarr clean-up (the bigger win)
 
 Decision card 2026-10-21 23:16 UTC: **relink and sort duplicates**. Steps and state:
