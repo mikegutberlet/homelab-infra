@@ -164,7 +164,7 @@ expect(any(t["node"] == "Sysadmin agent" for out in wf["connections"].get("tool 
 expect(names.get("tool investigate", {}).get("parameters", {}).get("workflowId", {}).get("value") == b.INVESTIGATOR_ID,
        "tool investigate does not call the investigator sub-workflow")
 for a, z in [("Email or fix", "Investigate alert?"), ("Investigate alert?", "Investigate alert"), ("Investigate alert", "Investigation email"),
-             ("Investigation email", "Email investigation"), ("Every day 08:00", "Investigator usage"), ("Investigator usage", "Build digest")]:
+             ("Investigation email", "Email investigation"), ("Every day 08:00 and 20:00", "Investigator usage"), ("Investigator usage", "Build digest")]:
     expect(any(t["node"] == z for out in wf["connections"].get(a, {}).get("main", []) for t in out), f"{a} -> {z} is missing")
 # n8n runs a node's children top to bottom: the investigation must come after the alert email and the fixes.
 expect(names["Investigate alert?"]["position"][1] > max(names["Email critical"]["position"][1], names["Now or later"]["position"][1]),

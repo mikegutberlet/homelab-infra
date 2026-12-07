@@ -1,0 +1,55 @@
+# Starts the TrueNAS VM (110) on RicksGarage once its USB disks are there.
+# 2026-12-06: after a power cut Proxmox tried to start VM 110 twenty seconds into the boot, the USB
+# enclosure's five disks only appeared ten minutes later, the start failed ("Could not open
+# /dev/disk/by-id/ata-ST20000...") and Proxmox does not retry a boot-time start. The NAS stayed off
+# for ten hours; media, gpu and apps held Docker back (wait-nas, as designed), so Plex was gone and
+# the n8n sysadmin, which lives on apps, could neither see it nor email. That is why this runs on
+# the host and not in the sysadmin.
+#   ansible-playbook playbooks/proxmox-truenas-autostart.yml
+# Installs /usr/local/sbin/homelab-start-truenas (files/truenas_autostart.sh; tests in
+# docs/test_truenas_autostart.py) and a service that runs it once after each boot, after Proxmox's
+# own guest start: for up to an hour it waits until every disk in the VM's config exists, then runs
+# `qm start 110`. It never stops or restarts the VM and never touches the pool. Nothing is started
+# by installing it. Its log: journalctl -t homelab-start-truenas
+- name: Start the TrueNAS VM after boot once its disks are there
+  hosts: ricksgarage
+  tasks:
+    - name: Install the script
+      ansible.builtin.copy:
+        src: files/truenas_autostart.sh
+        dest: /usr/local/sbin/homelab-start-truenas
+        mode: "0755"
+
+    - name: Install the service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/homelab-start-truenas.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Start the TrueNAS VM once its USB disks are there (playbooks/proxmox-truenas-autostart.yml)
+          After=pve-guests.service
+
+          [Service]
+          ExecStart=/usr/local/sbin/homelab-start-truenas 110 3600
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable it for the next boot (not started now)
+      ansible.builtin.systemd:
+        name: homelab-start-truenas.service
+        daemon_reload: true
+        enabled: true
+
+    - name: What it reads from the VM's config
+      ansible.builtin.shell: |
+        set -o pipefail
+        qm config 110 | sed -n 's/^\(scsi\|sata\|virtio\)[0-9]*: \(\/[^,]*\).*/\2/p'
+      args:
+        executable: /bin/bash
+      register: nas_disks
+      changed_when: false
+
+    - name: Disks it waits for
+      ansible.builtin.debug:
+        msg: "{{ nas_disks.stdout_lines }}"

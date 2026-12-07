@@ -105,7 +105,7 @@ the file is missing. Ask Goobs to check it and re-run the ops role. Your ssh con
 ## The HomeLab sysadmin (yours to improve, by PR)
 
 The n8n "Homelab sysadmin" workflow on apps: 15-minute reports from every VM, critical emails and
-Telegram pushes, the 08:00 digest, safe automatic fixes, the chat and the investigator. Read
+Telegram pushes, the 08:00 and 20:00 summary, safe automatic fixes, the chat and the investigator. Read
 `docs/wiki/operations/sysadmin.md` first; it has the fix verbs, limits and the rules that keep runs
 from overwriting each other's state.
 
@@ -126,7 +126,7 @@ from overwriting each other's state.
 ## Fixing through the ops door (only after Goobs says go)
 
 `ssh ops-<vm> '<verb> <args>'` reaches the same door n8n's fixes use (`ansible/roles/ops/files/homelab-ops.sh`):
-`status`, `logs`, `restart`, `stop`, `arr-retry`, `arr-blocklist`, `prowlarr-test`, `docker-prune`,
+`status`, `logs`, `restart`, `stop`, `arr-retry`, `arr-blocklist`, `arr-import`, `prowlarr-test`, `docker-prune`,
 `remount-nas`, `plex-remote-on`, `update`, `run-approved`, `deploy`. Only services in `/etc/homelab-ops.allow`
 (never `ops_never`); every call is in `journalctl -t homelab-ops`. `status` and `logs` are read-only and free to use.
 

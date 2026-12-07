@@ -1,4 +1,4 @@
-// Store one homelab event for the 08:00 digest. POST /webhook/homelab/<diun|kuma|scrutiny|backup|other>;
+// Store one homelab event for the next summary (08:00 and 20:00). POST /webhook/homelab/<diun|kuma|scrutiny|backup|other>;
 // the source is the name of the webhook node that fired (fixed paths: n8n prefixes
 // paths that contain :params with the webhook id).
 const sd = $getWorkflowStaticData('global');

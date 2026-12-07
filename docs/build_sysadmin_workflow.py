@@ -59,7 +59,7 @@ TELEGRAM_NOTIFY_URL = "http://sysadmin-telegram:3004/notify"
 # only writer) and a confirmed fix's answer to homelab/fixresult. build() checks that no Code node of
 # the chat run writes static data. Two runs still load the static data, wait, then write: the
 # 15-minute infra run (its HTTP reads come before Evaluate infra and Decide; normally 1-3 s, up to
-# about 2 min when reads time out) and the 08:00 digest (the Telegram push and the email come before
+# about 2 min when reads time out) and the 08:00 and 20:00 summary (the Telegram push and the email come before
 # Digest sent). A report, chatstate or fixresult write that lands in that window is lost.
 # The three internal webhooks take their own token (INTERNAL_TOKEN), not the chat token the chat
 # page's nginx and the Telegram bot hold: act runs any fix and sends any email it is given.
@@ -285,7 +285,7 @@ def _build(ops_door_id=OPS_DOOR_ID, investigator_id=INVESTIGATOR_ID):
 
     # ---- infra reads every 15 min ----
     # At :14/:29/:44/:59, clear of the VM reports (homelab-agent.timer: edge :01, media :04, gpu :07, transcode :09,
-    # apps :10, ai :12) and of the 08:00 digest. Each read runs once (an array answer, like TrueNAS's
+    # apps :10, ai :12) and of the summary on the hour. Each read runs once (an array answer, like TrueNAS's
     # pools and alerts, becomes one item per element and would run the next read once per item), and
     # an empty answer still passes one empty item on, so the chain never stops early.
     node("Every 15 min", "n8n-nodes-base.scheduleTrigger", 1.2, (0, 300), {"rule": {"interval": [{"field": "cronExpression", "expression": "14/15 * * * *"}]}})
@@ -495,13 +495,13 @@ def _build(ops_door_id=OPS_DOOR_ID, investigator_id=INVESTIGATOR_ID):
     node("Chat state reply", "n8n-nodes-base.respondToWebhook", 1.1, (520, 3400), {"respondWith": "json", "responseBody": "={{ JSON.stringify($json) }}", "options": {}})
     link("Chat state", "Chat state reply")
 
-    # ---- the 08:00 digest and the legacy webhooks (unchanged paths) ----
-    node("Every day 08:00", "n8n-nodes-base.scheduleTrigger", 1.2, (0, 900), {"rule": {"interval": [{"field": "cronExpression", "expression": "0 8 * * *"}]}})
+    # ---- the 08:00 and 20:00 summary and the legacy webhooks (unchanged paths) ----
+    node("Every day 08:00 and 20:00", "n8n-nodes-base.scheduleTrigger", 1.2, (0, 900), {"rule": {"interval": [{"field": "cronExpression", "expression": "0 8,20 * * *"}]}})
     # The investigator's spend for the digest; when it is down or not set up, the digest leaves it out.
     http("Investigator usage", f"{INVESTIGATOR_URL}/usage", (130, 1000), auth=INVESTIGATOR_TOKEN, timeout=10000, executeOnce=True, alwaysOutputData=True)
     node("Build digest", "n8n-nodes-base.code", 2, (260, 900), {"jsCode": code("build_digest.js")})
     email("Email digest", (520, 900))
-    link("Every day 08:00", "Investigator usage")
+    link("Every day 08:00 and 20:00", "Investigator usage")
     link("Investigator usage", "Build digest")
     link("Build digest", "Email digest")
     # Clears what the digest reported, only once the email is out.

@@ -1,6 +1,6 @@
 // Decide: takes one evaluator's issue list, updates the issue store (first/last seen,
-// resolved), and emits what should happen now: at most one critical email and the fixes the
-// policy allows. With FIXES_ENABLED false the fixes are logged as "would run" instead.
+// resolved), and emits what should happen now: at most one "something is down" email and the fixes
+// the policy allows. With FIXES_ENABLED false the fixes are logged as "would run" instead.
 // The emails and fixes leave through "Hand off" (homelab/act), so this run is over in about a
 // second: n8n saves the whole static data when a run ends, and a run that waited on SSH would
 // overwrite whatever the other VMs' reports wrote meanwhile.
@@ -8,8 +8,13 @@ const sd = $getWorkflowStaticData('global');
 sd.issues = sd.issues || {}; sd.resolved = sd.resolved || []; sd.fixlog = sd.fixlog || []; sd.wouldfix = sd.wouldfix || [];
 sd.recent = sd.recent || {}; sd.held = sd.held || {};
 const S = SETTINGS;
-const { host, scope, issues, partial } = $input.first().json;
+const { host, scope, partial } = $input.first().json;
 if (!scope) return [];
+// A known issue (KNOWN) is a note: nothing emails, fixes or investigates it.
+const issues = ($input.first().json.issues || []).map((i) => {
+  const k = S.KNOWN.find(([pat]) => `${i.key} ${i.title}`.includes(pat));
+  return k ? { ...i, sev: 'info', fix: null, known: k[1] } : i;
+});
 const out = [];
 const active = new Set(issues.map((i) => i.key));
 
@@ -38,8 +43,9 @@ if (sd.chat && sd.chat.pending) for (const [k, p] of Object.entries(sd.chat.pend
 
 // Upsert the active ones. fix_planned and fix_held describe this run only. An issue that resolved
 // less than FLAP_WINDOW_H ago keeps its first-seen time and its last email, and counts one more flap.
+// Email: only a critical on the EMAIL_NOW list, once. One with an automatic fix waits
+// EMAIL_AFTER_FIX_MIN from the moment it turned critical, so it emails only if the fix did not help.
 const toEmail = [];
-let freshCritical = false; // a critical emailed for the first time (not a 6-hourly repeat): the investigator looks at it
 for (const i of issues) {
   const prev = sd.issues[i.key];
   const back = prev ? null : sd.recent[i.key];
@@ -47,7 +53,8 @@ for (const i of issues) {
     ? { ...prev, ...i, first: prev.first, count: (prev.count || 0) + 1, last: now, miss: 0, miss_at: null, fix_planned: null, fix_held: null }
     : { ...i, first: back ? back.first : now, last: now, count: 1, flaps: back ? (back.flaps || 0) + 1 : 0, emailed_at: back ? back.emailed_at : null };
   if (back) delete sd.recent[i.key];
-  if (i.sev === 'critical' && (!it.emailed_at || now - it.emailed_at > S.EMAIL_REPEAT_H * H)) { freshCritical = freshCritical || !it.emailed_at; toEmail.push(it); it.emailed_at = now; }
+  it.crit_since = i.sev === 'critical' ? (prev && prev.crit_since) || now : null;
+  if (i.sev === 'critical' && emailsNow(i.key) && !it.emailed_at && (!i.fix || now - it.crit_since >= S.EMAIL_AFTER_FIX_MIN * 60e3)) { toEmail.push(it); it.emailed_at = now; }
   sd.issues[i.key] = it;
 }
 
@@ -72,6 +79,8 @@ for (const i of issues) {
   const log = sd.fixlog.filter((f) => f.tkey === tkey && now - f.t < 24 * H);
   const refused = log.filter((f) => f.status === 'refused').pop();
   if (refused) { it.fix_held = `the ops door refused it at ${fmtT(refused.t)} (${refused.detail || 'no detail'}); not retrying today`; continue; }
+  const since = sd.fixlog.filter((f) => f.key === i.key && f.t >= it.first && f.status !== 'started');
+  if (since.length >= S.FIX_GIVE_UP) { it.fix_held = `gave up after ${since.length} tries since ${fmtT(it.first)} did not clear it; this one needs you`; continue; }
   const lastHour = log.filter((f) => now - f.t < H);
   if (log.length >= S.FIX_PER_DAY) { it.fix_held = `gave up for today after ${log.length} tries; next try after ${fmtT(log[0].t + 24 * H)}`; continue; }
   if (lastHour.length >= S.FIX_PER_HOUR) { it.fix_held = `tried at ${fmtT(lastHour[lastHour.length - 1].t)}; next try after ${fmtT(lastHour[0].t + H)}`; continue; }
@@ -90,7 +99,7 @@ for (const i of issues) {
   it.fix_planned = then ? `${cmd}, then restart ${then}` : cmd;
 }
 
-// One email for all new criticals of this run.
+// One email for everything that went down in this run.
 if (toEmail.length) {
   const lines = toEmail.map((it) => {
     const plan = it.fix_planned ? (S.FIXES_ENABLED ? `\n    Doing now: ${it.fix_planned}` : `\n    Would do (fixes off): ${it.fix_planned}`)
@@ -100,8 +109,9 @@ if (toEmail.length) {
     return `- ${it.title}\n    ${it.detail}\n    since ${fmtT(it.first)}${it.flaps ? `, came and went ${it.flaps}x` : ''}${plan}${triedLine}`;
   });
   const subject = toEmail.length === 1 ? `[Homelab] ${toEmail[0].title}` : `[Homelab] ${toEmail[0].title} (+${toEmail.length - 1} more)`;
-  const text = `${lines.join('\n')}\n\nOpen issues right now: ${Object.keys(sd.issues).length}. Fixes ${S.FIXES_ENABLED ? 'enabled' : 'in report-only mode'}.\nThe morning digest has the full picture.`;
-  out.push({ json: { kind: 'email', subject, text, investigate: freshCritical } });
+  const text = `${lines.join('\n')}\n\nThis is the only email about it; the 8 AM and 8 PM summaries list it while it stays open.`;
+  // The investigator looks at the first of them, unless it already did in the last INVESTIGATE_AGAIN_DAYS.
+  out.push({ json: { kind: 'email', subject, text, investigate: investigateOnce(sd, toEmail[0].key) } });
 }
 for (const p of planned) out.push({ json: p });
 return out;

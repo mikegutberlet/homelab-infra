@@ -26,8 +26,25 @@ const SETTINGS = {
   FIX_PER_DAY: 3,
   // Services the ops door never restarts (mirrors ops_never in ansible group_vars).
   NEVER_RESTART: ['n8n', 'postgres', 'redis', 'tailscale', 'immich-db', 'immich-redis', 'romm-db', 'authentik-db', 'authentik-redis', 'scrutiny-influx'],
-  // Critical issues are emailed at once, then again only every 6 hours while they persist.
-  EMAIL_REPEAT_H: 6,
+  // Email at once only when something is down (Goobs, 2026-12-06): a critical whose key (after the
+  // host) starts with one of these, once per issue, with no repeats. One that has an automatic fix
+  // emails only when it is still critical EMAIL_AFTER_FIX_MIN later, so a fix that worked sends
+  // nothing. Every other issue waits for the 08:00 / 20:00 summary. The login and API-key ones are
+  // not outages: someone changed a credential, and that should not wait 12 hours.
+  EMAIL_NOW: ['silent:', 'nas-down', 'pve-node:', 'vm-down:', 'pve-quorum', 'pve-offline:', 'pool-state:', 'scrub-errors:', 'smart:',
+    'kernel-oops', 'stuck-io', 'disk-missing:', 'disk:', 'nfs', 'crashloop:', 'unhealthy:', 'missing:', 'qb-vpn',
+    'plex-signin', 'plex-remote', 'plex-listed', 'ts-offline', 'ts-route', 'sonarr-health:IndexerStatusCheck', 'radarr-health:IndexerStatusCheck',
+    'login-', 'apikey'],
+  EMAIL_AFTER_FIX_MIN: 25,
+  // Issues nothing in the lab can fix: [pattern on "key title", why]. They become a one-line note
+  // in the summary: no email, no fix attempt, no investigation.
+  KNOWN: [
+    ['New ZFS version or feature flags', 'Never upgrade the pool (hard rule); TrueNAS shows this for good'],
+    [':plex-nat ', 'Starlink is carrier NAT; Plex reaches outside apps through its relay'],
+  ],
+  // A fix tried this often since its issue opened, with the issue still there, is given up: the
+  // summary lists it as waiting on Goobs and nothing retries until the issue has cleared once.
+  FIX_GIVE_UP: 6,
   // An issue resolves only after this many checks of its scope (15 min apart) without it, so a value
   // hovering at a threshold or one failed API read does not open and close it all day. One that
   // comes back within FLAP_WINDOW_H keeps its first-seen time and counts as "came and went".
@@ -51,7 +68,18 @@ const SETTINGS = {
   BACKUP_WARN_H: 26, BACKUP_CRIT_H: 50,
   RESTARTS_WARN: 3, RESTARTS_CRIT: 10,       // per container per hour
   RECLAIM_WARN_GB: 20,
-  QUEUE_CRIT: 20,                            // stuck arr items
+  QUEUE_WARN: 20,                            // stuck arr items
+  // A finished download that Sonarr/Radarr holds back as "matched by ID" (the release name did not
+  // parse to the title, the grab history did) gets the arr-import fix once it has sat this long:
+  // the door imports it when the app's own manual-import check has no objection (31 such items sat
+  // for up to 13 days in 2026-12). false = they are only listed. A download that IMPORT_TRIES
+  // runs did not import is listed for Goobs like any other stuck import.
+  AUTO_IMPORT: true,
+  IMPORT_AFTER_H: 2,
+  IMPORT_TRIES: 3,
+  // plex.tv drops the server for about 30 minutes most mornings around 05:22 (Starlink's carrier
+  // NAT; re-publishing does not help and it clears by itself). Only longer than this is critical.
+  PLEX_UNLISTED_CRIT_MIN: 120,
   // The torrent VPN (gluetun/PIA) without an exit IP is a warning at first, because short drops heal
   // on their own; after this long it is critical and emails at once (the 2026-11-13 outage ran 8 days).
   VPN_DOWN_CRIT_MIN: 60,
@@ -81,17 +109,19 @@ const SETTINGS = {
   CHAT_CONFIRM_MIN: 15,                      // a proposal expires after this
   // The investigator (stacks/apps/sysadmin-investigator, Goobs's 2026-10-27 pick "hybrid"): the chat's
   // `investigate` tool hands it hard questions; AUTO_INVESTIGATE also sends it each new critical
-  // alert (not the 6-hourly repeats) and emails its note as a follow-up. Its spend caps are in
+  // alert email and emails its note as a follow-up, but not for an issue it looked at in the last
+  // INVESTIGATE_AGAIN_DAYS (42 of 53 cases up to 2026-12-06 repeated two issues). Its spend caps are in
   // stacks/apps/compose.yaml (DAILY_USD, PER_DAY, AUTO_PER_DAY). A fix script it proposes runs only
   // after Confirm, through the ops door's run-approved verb, within RUN_MAX_CHARS / RUN_MAX_LINES.
   INVESTIGATOR_ENABLED: true,
   AUTO_INVESTIGATE: true,
+  INVESTIGATE_AGAIN_DAYS: 14,
   RUN_MAX_CHARS: 3000,
   RUN_MAX_LINES: 25,
   // Telegram bot (stacks/apps/sysadmin-telegram). Pushes go to POST sysadmin-telegram:3004/notify;
   // a Telegram failure never holds up the email.
   TELEGRAM_ALERTS: true,                     // every critical email is also pushed to Telegram
-  TELEGRAM_DIGEST: false,                    // the 08:00 digest is also sent to Telegram (email only when false)
+  TELEGRAM_DIGEST: false,                    // the 08:00 / 20:00 summary is also sent to Telegram (email only when false)
 };
 const TB = 1e12, GB = 1e9, H = 3600e3;
 const now = Date.now();
@@ -103,4 +133,13 @@ const ago = (ms) => dur(now - ms);
 const size = (b) => (b >= GB ? gb(b) : `${Math.round(b / 1e6)} MB`);
 const ptHour = (ms) => Number(new Date(ms).toLocaleString('en-US', { timeZone: SETTINGS.TZ, hour: 'numeric', hourCycle: 'h23' }));
 // One issue: key is stable across runs so the store can track first/last seen and emails.
+// Does this issue email at once when critical (EMAIL_NOW), and may the investigator look at it now?
+const emailsNow = (key) => { const k = String(key).slice(String(key).indexOf(':') + 1); return SETTINGS.EMAIL_NOW.some((p) => k.startsWith(p)); };
+const investigateOnce = (sd, key) => {
+  sd.investigated = sd.investigated || {};
+  for (const [k, t] of Object.entries(sd.investigated)) if (now - t > SETTINGS.INVESTIGATE_AGAIN_DAYS * 24 * H) delete sd.investigated[k];
+  if (sd.investigated[key]) return false;
+  sd.investigated[key] = now;
+  return true;
+};
 const issue = (host, key, sev, title, detail, fix) => ({ host, key: `${host}:${key}`, sev, title, detail: detail || '', fix: fix || null });

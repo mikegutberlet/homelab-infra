@@ -1,7 +1,8 @@
 # The junior sysadmin (n8n "Homelab sysadmin")
 
-The n8n workflow that watches the lab every 15 minutes, emails what is critical, lists the rest
-in the 08:00 digest, and runs a short list of safe fixes. It replaced the plain "Homelab digest"
+The n8n workflow that watches the lab every 15 minutes, emails at once only when something is down
+and it could not fix it, lists the rest in a summary at 08:00 and 20:00, and runs a short list of
+safe fixes. It replaced the plain "Homelab digest"
 workflow on 2026-10-22; the five legacy webhook paths (`/webhook/homelab/kuma|diun|scrutiny|backup|other`)
 moved over unchanged.
 
@@ -16,12 +17,12 @@ Per-VM side: Ansible role `ops` (`homelab-agent`, `homelab-ops`).
 | `homelab-agent` | every VM, every 15 min at a fixed minute (edge :01, media :04, gpu :07, transcode :09, apps :10, ai :12; `ops_report_minute`) | POSTs the VM's state to `/webhook/homelab/report`: system (with swap-in pages), disks (a missing extra disk too), NFS and backup mounts (listed with a 45 s limit, so a hung NAS shows as "hangs" instead of stalling the agent), last backup, containers (state, health, restart count, id, restart policy), expected services missing (a one-shot service, restart `no`, that exited 0 counts as done: apps' hermes-init was restarted hourly as "missing" on 2026-10-29), reclaimable Docker space, Sonarr/Radarr health and stuck queue, Prowlarr backoffs, SABnzbd, qBittorrent via gluetun (VPN exit, forwarded port, qB's listen port), Tdarr (with its API key), login and API-key fingerprints for Sonarr/Radarr/Prowlarr/SABnzbd and every stored copy of their keys (no secret leaves the VM), on edge Tailscale plus a TLS check of every ts.net name (`ops_cert_skip` leaves names out), whether the kernel has crashed since boot (taint flag D, last BUG line) and which processes sit in uninterruptible I/O (two reports in a row = stuck, critical: on 2026-10-23 a kernel BUG in NFS writeback froze a Tdarr copy and then a Plex scan, and only a VM restart cleared it), and on gpu Plex's view of plex.tv: Remote Access on or off, sign-in and mapping state, whether plex.tv lists the server, which devices Plex refused (401) in the last 15 minutes, and the five largest transcode session folders with their age (one over `TRANSCODE_SESSION_WARN_GB`, or over `TRANSCODE_SESSION_WARN_H` and 5 GB, is a warning without a fix: Live TV left playing kept 36 GB of segments on 2026-10-29) (a device refused three or more times in two reports in a row is a warning: it holds a sign-in plex.tv no longer issues, and it needs signing out and in) (Plex's token goes only to Plex and plex.tv). Agent v3 (2026-10-24) checks each section's JSON on its own: a broken section arrives as null and is named in `errors`, and a report that cannot be built at all still arrives as `{agent_error}` |
 | Evaluate report | n8n | Turns one report into issues (critical / warning / info) with a stable key; keeps the previous report, restart samples and an hourly trend point per VM |
 | Every 15 min + Evaluate infra | n8n, at :14, :29, :44, :59 (after the five VMs) | Reads Proxmox (`cluster/resources`, `cluster/status`, node status for free memory and swap), TrueNAS (`pool`, `pool/dataset/id/DeepData`, `alert/list`) and Scrutiny (`/api/summary`, then `/api/device/<id>/details` for each flagged disk: a Seagate disk whose only failed attribute is 188, command timeouts packed as three 16-bit counters, is information below `SMART_TIMEOUTS_WARN`), flags VMs that have not reported for 40 min, and raises "TrueNAS down" when two or more VMs cannot reach it on 2049 |
-| Decide | n8n | Updates the issue store (first seen, resolved after three clean checks, came-and-went count), emails new criticals (then every 6 h while they persist), plans fixes within the limits and logs them as `started`, then hands the email and the fixes to `/webhook/homelab/act` and finishes. It never waits on SSH |
+| Decide | n8n | Updates the issue store (first seen, resolved after three clean checks, came-and-went count), emails what is down (see [Emails](#emails-only-when-something-is-down)), plans fixes within the limits and logs them as `started`, then hands the email and the fixes to `/webhook/homelab/act` and finishes. It never waits on SSH |
 | Act | n8n, `/webhook/homelab/act` (internal token, from n8n itself) | Sends the email (and the Telegram push), then runs the fixes one after another through the `ops <vm>` nodes (a follow-up restart waits 60 s first) and posts the answers to `/webhook/homelab/fixresult`. It never touches the issue store |
 | Record fix result | n8n, `/webhook/homelab/fixresult` (internal token) | Marks each fix `ok`, `refused` or `failed`, emails a failed fix of a critical issue and a stop that worked, plans the follow-up restart (gluetun, then qbittorrent), and hands those back to Act. A fix confirmed in chat is only marked (and a failed chat stop drops any hold); the chat has already given the answer |
 | Chat state | n8n, `/webhook/homelab/chatstate` (internal token, from n8n itself) | The chat's only writer, in a run of its own that answers at once: numbers a fix the agent proposed and parks it with the chat session, and claims a Confirm or Cancel (re-checks it, logs a confirmed fix as `started` and holds a confirmed stop) |
 | ops door | every VM | `ssh ops@<vm> <verb> <target>`: the key is pinned to `homelab-ops`, which only knows the verbs below, logs every call under `homelab-ops` in the journal, and is cut off after 150 s. Hermes's key reaches it too (only after Goobs says go in Hermes's chat); n8n's fix counters do not count those calls, the journal does |
-| Build digest + Digest sent | n8n, 08:00 Pacific | New since yesterday, Still open, Fix attempts in the last 24 h (and whether each issue is still open), Would have fixed (report-only mode), Resolved since yesterday, For information, Trends, the legacy webhook sections, Quiet. A VM that went silent shows one line, not its stale issues. "Digest sent" clears the day's events and resolved records only after the email went out |
+| Build digest + Digest sent | n8n, 08:00 and 20:00 Pacific | The summary, covering the time since the last one: Down now, Fixed or tried, Needs you (new, in full), Still waiting on you (one line each), Known (nothing to do), Cleared, For information (image updates, pending packages and waiting restarts take one line per kind), Trends (morning only), the legacy webhook sections, the investigator's spend. A VM that went silent shows one line, not its stale issues. "Digest sent" clears the events and resolved records and notes the time, only after the email went out |
 
 ## Fix verbs and limits
 
@@ -31,9 +32,10 @@ Per-VM side: Ansible role `ops` (`homelab-agent`, `homelab-ops`).
 | `stop <service>` | 10+ restarts in an hour, after two restart attempts in 24 h | `docker stop`; the email carries the undo line. The service is then **held**: nothing restarts it (the missing-service rule turns into a daily reminder) until you start it yourself and a report sees it running |
 | `arr-retry <app> <id>` | import blocked/pending or failed for 24 h with a "no files found / missing" message | removes the queue item (download kept on disk) and searches again |
 | `arr-blocklist <app> <id>` | 0 bytes after 48 h, or an import stuck 48 h as "not an upgrade" (on since 2026-10-26) | blocklists the release, removes the download and searches again |
-| `prowlarr-test <id>` | indexer disabled by backoff and the backoff has expired | re-tests, which re-enables it |
+| `arr-import <app>` | finished downloads held back as "matched by ID ... manual import required" for 2 h (`AUTO_IMPORT`, `IMPORT_AFTER_H`): the release name did not parse to the title, the grab history did. 31 of them sat for up to 13 days in 2026-12 | for each one, asks the app's own manual-import check (`/api/v3/manualimport?downloadId=`). Every file maps to the series or movie it was grabbed for and nothing is objected: imports it, as the Manual Import button would. Only "not an upgrade": removes and blocklists it. Anything else is left and named in the answer; after three runs (`IMPORT_TRIES`) such a download is listed for you like any stuck import. Tests: `python3 docs/test_ops_import.py` |
+| `prowlarr-test <id>` | indexer disabled by backoff and the backoff has expired (a warning whichever indexer it is: the fault is the indexer's own server; only "all indexers unavailable" in Sonarr or Radarr is critical) | re-tests, which re-enables it |
 | `docker-prune` | over 20 GB reclaimable | dangling images and build cache only |
-| `plex-remote-on` | Plex Remote Access off (critical at once), or plex.tv not listing the server in two reports in a row (`PLEX_REMOTE` in settings.js; false = Plex is meant to be LAN/Tailscale-only). Signed out of plex.tv is critical with no fix | switches Remote Access on, or off and on again so Plex re-publishes itself; answers with the new mapping state |
+| `plex-remote-on` | Plex Remote Access off (critical at once), or plex.tv not listing the server for over two hours (`PLEX_UNLISTED_CRIT_MIN`; behind Starlink's carrier NAT it drops out for about half an hour most mornings and comes back by itself, which is only a warning) (`PLEX_REMOTE` in settings.js; false = Plex is meant to be LAN/Tailscale-only). Signed out of plex.tv is critical with no fix | switches Remote Access on, or off and on again so Plex re-publishes itself; answers with the new mapping state |
 | `update <service>` | Diun (on every VM) found a newer image for a service on that VM's auto-update list (`auto_update` in hosts.yml: Plex and Emby on gpu; Sonarr, Radarr, Prowlarr, Bazarr, SABnzbd, qBittorrent, FlareSolverr and Jellyseerr on media), and it is between 03:00 and 05:00 Pacific (`UPDATE_HOURS`; `AUTO_UPDATE` false = list only). Other services get an info issue "update available (by hand)" and no fix | pulls that service's image tag (100 s limit) and recreates only that container (`--no-deps`) if the image changed; config under `/opt/appdata` is kept. The door refuses any service not in `/etc/homelab-autoupdate.conf` |
 | `deploy <stack>` | Never from n8n. Hermes, only when Goobs asks for that deploy in Hermes's chat (when the Mac is out of reach) | the stacks role's steps for this VM's stack, from GitHub's `main` only (the caller cannot pick a branch or commit): download, sops to `.env`, rsync to `/opt/stacks/<stack>`, `docker compose up -d --wait` (`stack_services` via `STACK_SERVICES` in `/etc/homelab-agent.conf`). Runs detached (`systemd-run`, 15 min), past the door's 150 s; result in the journal as `deploy-run <stack> ok <sha>` or `failed: ...`. Refuses a bind mount whose `/opt/appdata` folder is missing (folder owners stay with the Mac's play) |
 | `run-approved <script>` | Only from the chat, after Goobs's Confirm on a script the investigator proposed ([The investigator](#the-investigator-hard-questions)) | checks the script against `homelab-script-check`, then runs it as root with a 2-minute limit and logs each line |
@@ -56,7 +58,7 @@ run), and a confirmed fix's answer goes to `/webhook/homelab/fixresult` like an 
 `docs/build_sysadmin_workflow.py` stops with an error when a Code node of the chat run writes to the
 static data. Two runs still read the static data, wait, then write: the 15-minute infra run (its
 Proxmox, TrueNAS and Scrutiny reads come first; normally 1-3 s, up to about 2 minutes when reads time
-out) and the 08:00 digest (the Telegram push and the email come before "Digest sent"). A report or
+out) and the summary at 08:00 and 20:00 (the Telegram push and the email come before "Digest sent"). A report or
 chat write that lands in that window is lost: a report is redone 15 minutes later; a lost chat write
 can bring a used proposal back (its buttons are already gone, and it expires) or drop a confirmed
 fix's log entry and hold (the fix's answer logs it again and an `ok` stop is held again, unless that
@@ -68,13 +70,37 @@ on that VM's next report, so it shows in the digest, in `lab_overview` and in th
 propose `update <service>` for Confirm. An entry clears once the running container's image id changes
 (the agent reports `image_id`), whoever updated it.
 
+## Emails: only when something is down
+
+Since 2026-12-06 (Goobs: "unless services are down, I want an email at 8am and 8pm"). In the two
+weeks before, the sysadmin sent about nine emails a day; 69 of 80 alerts were three things it could
+not or need not fix (stuck imports, one indexer's backoff, the morning plex.tv drop).
+
+- An email goes out at once only for a critical issue whose key is on `EMAIL_NOW` in `settings.js`:
+  a silent VM or a host or VM down, the NAS, the pool or a failing disk, a kernel crash or stuck
+  I/O, a missing disk or a full one, a service that is missing, unhealthy or crash-looping, the
+  torrent VPN, Plex signed out, switched off or unlisted for two hours, the Tailscale router, every
+  indexer unavailable, and a changed login or API key.
+- When the issue has an automatic fix, the email waits `EMAIL_AFTER_FIX_MIN` (25) from the moment it
+  turned critical: a fix that worked sends nothing.
+- One email per issue. Nothing repeats while it stays open; the summaries list it under "Down now".
+- A failed fix emails only for an issue on that list. Everything else waits for the summary.
+- `KNOWN` in `settings.js` lists issues nothing in the lab can fix (pattern, reason). They become
+  one line under "Known, nothing to do": no email, no fix attempt, no investigation.
+- A fix that has run `FIX_GIVE_UP` (6) times since its issue opened without clearing it is given
+  up: the summary lists the issue as waiting on you, and nothing retries until it has cleared once.
+- Uptime Kuma still emails by itself, within three minutes, when Plex, Emby, Sonarr, Radarr,
+  Prowlarr, SABnzbd or Requests stop answering ([Alerts](alerts.md)).
+
+Tests of these rules: `node docs/test_sysadmin_rules.js`.
+
 ## Issues: when they open, close and repeat
 
 - An issue resolves after it is missing from **three checks in a row** (`CLEAR_AFTER_RUNS`), so a
   flapping container does not open and close every 15 minutes. A report with an agent error counts
   as no check.
 - An issue that comes back within **6 h** (`FLAP_WINDOW_H`) keeps its first-seen time and counts
-  "came and went Nx". It does not email again unless it is critical and the 6 h repeat is due.
+  "came and went Nx". It does not email again.
 - A fix the ops door refused (not on the allow-list, a bad argument) is not retried for 24 h. A fix
   that failed (an error, no answer, the NAS gone quiet) is tried again after an hour if the issue
   is still open, up to three tries in 24 h. The digest says why it is not retrying ("not retrying:
@@ -134,7 +160,7 @@ published port), `stacks/apps/n8n/sysadmin/investigate_*.js`, `investigation_ema
 | Part | Does |
 | --- | --- |
 | `investigate` tool | The chat agent hands over the whole question with what it already found. Goobs gets the investigator's answer word for word, and its proposal (if any) gets the usual Confirm card. Takes 1 to 4 minutes |
-| Auto-investigation | A new critical alert, a failed fix of a critical issue, or a stopped crash loop also goes to the investigator once, after the alert email and that run's fixes (`AUTO_INVESTIGATE`). Its note comes as a second email, "[Homelab] Investigation: ...", and on Telegram. It proposes, never runs: ask the chat to run the fix, which checks it again and shows Confirm. The 6-hourly repeats of a critical are not investigated again |
+| Auto-investigation | A "something is down" email, a failed fix of such an issue, or a stopped crash loop also goes to the investigator, after the alert email and that run's fixes (`AUTO_INVESTIGATE`), unless it looked at the same issue in the last 14 days (`INVESTIGATE_AGAIN_DAYS`): up to 2026-12-06, 42 of its 53 cases re-investigated the morning plex.tv drop and one indexer's backoff, each time to say there was nothing to do. Its note comes as a second email, "[Homelab] Investigation: ...", and on Telegram. It proposes, never runs: ask the chat to run the fix, which checks it again and shows Confirm |
 | Its tools | `vm` (one read-only command on a VM as `inspect`), `proxmox` and `truenas` (GET only, the Homepage read-only token and key), `kuma` (monitor status), Read/Grep/Glob in `/repo` (this repository as deployed, without `*.sops.env`), `propose_fix`, `save_lesson` (notes it keeps for later cases in `data/lessons.md`). No shell, no writes, no web |
 | `inspect` user (every VM) | Key only from 192.168.1.53, forced command `homelab-inspect`: journalctl, systemctl status, docker ps/logs/inspect/stats, cat/grep/find/ls under /etc, /var/log, /opt/stacks, /opt/appdata (file names only under /mnt/nfs), df, free, ss, ip show, ps, dmesg, ping, curl GET to lab addresses, `app <name> <api path>` (reads an *arr/SABnzbd/Plex API with the key from the VM), `tcp <host> <port>`. No `;`, `&`, `>`, `$(`, backticks; pipes only into grep/head/tail/wc/sort/uniq/cut/tr/column. Secrets (passwords, API keys, tokens, private keys) are masked before anything leaves the VM, and again in the investigator. Every call is logged: `journalctl -t homelab-inspect` |
 | `run` fixes | Besides the usual verbs, the investigator may propose a short shell script (at most 25 lines, 3000 characters). The Confirm card shows the exact script; on Confirm it runs as root on that VM through the ops door's `run-approved` verb, with a 2-minute limit. Before that, n8n and the VM both refuse anything on the never-list: reboots, ZFS, changes under /mnt/nfs, mounts, disks, firewall, SSH/sudo/users, packages, removing containers or volumes, touching n8n/the databases/autoheal/tailscale, Tdarr's queue, anything left running (cron, nohup, `&`), and anything that hides what it runs (eval, base64, here-documents, another shell or interpreter). `journalctl -t homelab-ops` shows every line run |
@@ -221,8 +247,8 @@ fixes are switched off and offers only a Dismiss button.
 
 | Switch | Default | Does |
 | --- | --- | --- |
-| `TELEGRAM_ALERTS` | `true` | Every critical email also goes to Telegram: criticals from Decide (at once, then every 6 h while they persist), failed fixes of critical issues and crash-loop stops from Record fix result. Path, in the act run: "Email or fix", "Telegram alert?", "Telegram push" |
-| `TELEGRAM_DIGEST` | `false` | The 08:00 digest also goes to Telegram: "Telegram digest?" then "Telegram digest push" |
+| `TELEGRAM_ALERTS` | `true` | Every "something is down" email also goes to Telegram: from Decide, and failed fixes of such issues and crash-loop stops from Record fix result. Path, in the act run: "Email or fix", "Telegram alert?", "Telegram push" |
+| `TELEGRAM_DIGEST` | `false` | The 08:00 and 20:00 summary also goes to Telegram: "Telegram digest?" then "Telegram digest push" |
 
 The push nodes POST `{subject, text}` to `http://sysadmin-telegram:3004/notify` with the
 "Sysadmin chat token" credential. The bot sends "subject, blank line, text" as plain text to every
@@ -367,7 +393,7 @@ The ops key pair is generated on the Mac (`~/.config/homelab/ops_ed25519`); the 
   `sudo homelab-agent` sends it. Then n8n > Executions.
 - Test the door: ask the sysadmin chat for a VM's status. The key only works from the apps VM
   (`ops_from` in `group_vars/docker_vms.yml`), so it can no longer be tested from the Mac.
-- Test the digest: open the workflow, select "Every day 08:00", Execute step.
+- Test the summary: open the workflow, select "Every day 08:00 and 20:00", Execute step.
 - Reset the memory (issues, trends, fix log): the workflow's static data is cleared by
   deactivating and re-activating it after an import; or add a Code node that sets
   `$getWorkflowStaticData('global')` fields to `{}`.

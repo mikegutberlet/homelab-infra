@@ -1,4 +1,4 @@
-// Telegram digest?: the 08:00 digest also goes to the Telegram bot while TELEGRAM_DIGEST is on
+// Telegram digest?: the 08:00 and 20:00 summary also goes to the Telegram bot while TELEGRAM_DIGEST is on
 // (off by default: the digest is long and the email is the record). Same push as the alerts.
 if (!SETTINGS.TELEGRAM_DIGEST) return [];
 const TG_MAX = 12000; // characters of text; the bot splits it into several messages, the email has it all
