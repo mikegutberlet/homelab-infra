@@ -95,7 +95,7 @@ function probe(file) {
 function decode(input, pre = []) {
   const r = run('ffmpeg', ['-hide_banner', '-nostdin', '-v', 'error', ...pre, '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-f', 'null', '-', '-progress', 'pipe:1']);
   const frames = Number(((r.stdout || '').match(/^frame=\s*(\d+)/gm) || ['frame=0']).pop().replace(/\D/g, ''));
-  const errs = lines(r.stderr);
+  const errs = lines(r.stderr).filter((l) => !/^\[(null|out#)/.test(l)); // the null output's own timestamp remarks are not decode errors
   return { frames, errs: errs.length, failed: r.status !== 0, said: errs.length ? `${errs.length} error lines, first: ${errs[0].trim().slice(0, 120)}` : 'no error lines' };
 }
 
