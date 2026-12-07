@@ -5,9 +5,12 @@
 //   1. Repairs. The Tdarr flow (tdarr-flow/flow.js, repairOnly) rebuilds a file with frames out of
 //      order or an empty first video unit without re-encoding; the original goes to
 //      to-delete/tdarr-originals like every Tdarr original. The repaired file is tested on a later pass.
-//   2. The file: readable by the apps, has video and a duration, is not a disc image, 3D or HDR /
+//   2. English first (Goobs, 2026-12-07): a dual-audio MKV that plays its other language by default
+//      gets the default flag moved to its English track (mkvpropedit, no other byte of the tracks
+//      changes). A file still seeding as a torrent is copied first, so the seeding copy stays as it is.
+//   3. The file: readable by the apps, has video and a duration, is not a disc image, 3D or HDR /
 //      Dolby Vision, and 8 s decode cleanly at the start, in the middle and near the end.
-//   3. Plex: for a Roku, a web browser and an Android phone it asks Plex for the stream that device
+//   4. Plex: for a Roku, a web browser and an Android phone it asks Plex for the stream that device
 //      gets when the file has to be repackaged (direct play off), pulls the first 10 s and checks that
 //      they decode with the right number of frames. "The History of Concrete" passed every file
 //      check and still never started on the Roku; only this test shows that.
@@ -28,6 +31,7 @@ const LOG = '/app/logs/playcheck.tsv';
 const STATE = '/app/logs/state.json';
 const MEDIA = '/mnt/nfs/Media';
 const HOLD = '/mnt/nfs/to-delete/playcheck';
+const STAGING = '/mnt/nfs/Media/.tdarr-staging'; // as the flow: copies are made here, then renamed into place
 const PLEX = process.env.PLEX_URL || 'http://127.0.0.1:32400';
 const DRY_RUN = process.env.DRY_RUN === 'true';
 const ONCE = process.env.ONCE === 'true';
@@ -75,15 +79,17 @@ async function plex(p, headers, raw) {
 
 // Plex's item for a file: {key, mediaIndex}, or null when Plex has not scanned it yet (a scan of its
 // folder is then asked for).
+const plexSection = async (file) => ((await plex('/library/sections')).MediaContainer.Directory || []).find((d) => (d.Location || []).some((l) => file.startsWith(`${l.path}/`)));
+const plexScan = (sec, file) => plex(`/library/sections/${sec.key}/refresh?path=${encodeURIComponent(path.dirname(file))}`, {}, true);
 async function plexItem(file) {
-  const sec = ((await plex('/library/sections')).MediaContainer.Directory || []).find((d) => (d.Location || []).some((l) => file.startsWith(`${l.path}/`)));
+  const sec = await plexSection(file);
   if (!sec) return null;
   const found = await plex(`/library/sections/${sec.key}/all?type=${sec.type === 'movie' ? 1 : 4}&file=${encodeURIComponent(file)}`);
   for (const m of found.MediaContainer.Metadata || []) {
     const i = (m.Media || []).findIndex((me) => (me.Part || []).some((p) => p.file === file));
     if (i >= 0) return { key: m.ratingKey, mediaIndex: i };
   }
-  await plex(`/library/sections/${sec.key}/refresh?path=${encodeURIComponent(path.dirname(file))}`, {}, true);
+  await plexScan(sec, file);
   return null;
 }
 
@@ -97,6 +103,35 @@ function decode(input, pre = []) {
   const frames = Number(((r.stdout || '').match(/^frame=\s*(\d+)/gm) || ['frame=0']).pop().replace(/\D/g, ''));
   const errs = lines(r.stderr).filter((l) => !/^\[(null|out#)/.test(l)); // the null output's own timestamp remarks are not decode errors
   return { frames, errs: errs.length, failed: r.status !== 0, said: errs.length ? `${errs.length} error lines, first: ${errs[0].trim().slice(0, 120)}` : 'no error lines' };
+}
+
+const lang = (s) => ((s.tags || {}).language || '').toLowerCase();
+const isEng = (s) => ['eng', 'en'].includes(lang(s));
+const audioOf = (file) => (probe(file).streams || []).filter((s) => s.codec_type === 'audio');
+const defaultOf = (audio) => audio.find((s) => (s.disposition || {}).default) || audio[0];
+
+// Dual-audio releases put the other language first and default (2026-12-07: 62 of 193 downloads in a
+// week, mostly French and Polish first). Moves the default flag to the first English track that is
+// not a commentary. Returns a note, or '' when there is nothing to do.
+async function englishDefault(file) {
+  if (!/\.mkv$/i.test(file)) return '';
+  const audio = audioOf(file);
+  const eng = audio.findIndex((s) => isEng(s) && !/commentary/i.test((s.tags || {}).title || ''));
+  const was = defaultOf(audio);
+  if (eng < 0 || isEng(was) || ['und', ''].includes(lang(was))) return '';
+  const edit = audio.flatMap((s, i) => ['--edit', `track:a${i + 1}`, '--set', `flag-default=${i === eng ? 1 : 0}`]);
+  // An import from a torrent is a hard link to the seeding copy, and an edit in place would change
+  // that copy too: edit a copy and rename it over the library's link instead.
+  const linked = fs.statSync(file).nlink > 1;
+  const target = linked ? path.join(STAGING, `playcheck-${path.basename(file)}`) : file;
+  if (linked) { fs.mkdirSync(STAGING, { recursive: true }); await flow.copyThrottled(file, target); }
+  const r = run('mkvpropedit', [target, ...edit]);
+  if (r.status > 1 || !isEng(defaultOf(audioOf(target)))) { // 1 = warnings
+    if (linked) fs.rmSync(target, { force: true });
+    return `default audio not switched (mkvpropedit: ${lines(r.stdout).pop() || 'failed'})`;
+  }
+  if (linked) fs.renameSync(target, file);
+  return `default audio switched from ${lang(was)} to English`;
 }
 
 // {fails: reasons the file has to be replaced, notes: worth knowing, fps}
@@ -115,10 +150,9 @@ function fileChecks(file, release) {
   if (dovi || ['smpte2084', 'arib-std-b67'].includes(v.color_transfer)) fails.push(`HDR or Dolby Vision (${dovi ? 'Dolby Vision' : v.color_transfer})`);
   if (/\b(H-?SBS|H-?OU|Half-?SBS|Half-?OU)\b/i.test(release)) fails.push('3D side-by-side release');
   if (v.field_order && !['progressive', 'unknown'].includes(v.field_order)) notes.push(`interlaced (${v.field_order})`);
-  const lang = (s) => ((s.tags || {}).language || '').toLowerCase();
   const audio = streams.filter((s) => s.codec_type === 'audio');
-  const eng = audio.filter((s) => ['eng', 'en'].includes(lang(s)));
-  const def = audio.find((s) => (s.disposition || {}).default) || audio[0];
+  const eng = audio.filter(isEng);
+  const def = defaultOf(audio);
   if (!audio.length) notes.push('no audio track');
   else if (!eng.length && audio.every((s) => !['und', ''].includes(lang(s)))) notes.push(`no English audio (${audio.map(lang).join(', ')})`);
   else if (eng.length && !eng.includes(def) && !['und', ''].includes(lang(def))) notes.push(`the default audio is ${lang(def)}, not English`);
@@ -249,8 +283,10 @@ async function handle(app, ev, state) {
 
   const item = await plexItem(seen.file);
   if (!item && Date.now() - seen.t < 60 * 60000) return null; // Plex has an hour to pick the file up
+  const switched = DRY_RUN ? '' : await englishDefault(seen.file);
+  if (/^default audio switched/.test(switched)) await plexScan(await plexSection(seen.file), seen.file); // Plex re-reads the tracks
   const r = await test(seen.file, ev.sourceTitle, item);
-  const notes = [...(seen.repaired ? ['repaired by the flow first'] : []), ...(repaired ? ['dry run: the flow would repair it'] : []), ...r.notes];
+  const notes = [...(seen.repaired ? ['repaired by the flow first'] : []), ...(repaired ? ['dry run: the flow would repair it'] : []), ...(switched ? [switched] : []), ...r.notes];
   const fails = [...unrepaired, ...r.fails];
   if (r.flag) return finish(`FLAG: ${r.flag}`, notes);
   if (!fails.length) return finish('ok', notes);
@@ -306,4 +342,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { fileChecks, decode, probe };
+module.exports = { fileChecks, decode, probe, englishDefault };
