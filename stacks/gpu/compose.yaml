@@ -221,6 +221,37 @@ services:
       - /opt/appdata/kometa/logs:/kometa/logs:ro # Kometa's last run, for /health
     depends_on: [emby, kometa]
 
+  # Playability test for new downloads (Goobs, 2026-12-06; playcheck/playcheck.js has the rules):
+  # tests every Radarr/Sonarr import 10 minutes after it lands. The file must decode at three points
+  # and Plex must produce a working stream for a Roku, a web browser and an Android phone. Files the
+  # Tdarr flow can repair without re-encoding are repaired; any other failure moves the file to
+  # to-delete/playcheck/<day>/ (never deleted), blocklists the release and lets Radarr/Sonarr search
+  # again, at most twice per title and five times a day. Results: /opt/appdata/playcheck/playcheck.tsv.
+  # Runs in the Tdarr image for its ffmpeg, mkvmerge and node, so the flow's repairs behave the same.
+  # DRY_RUN=true tests and logs only.
+  playcheck:
+    <<: *common
+    image: ghcr.io/haveagitgat/tdarr:3.04.00
+    network_mode: host # Plex 127.0.0.1:32400
+    user: ${PUID}:${PGID}
+    group_add: ["1000"] # movie folders that still belong to goobs (see tdarr)
+    entrypoint: ["node", "/playcheck/playcheck.js"]
+    mem_limit: 2g
+    cpus: 2
+    environment:
+      TZ: ${TZ}
+      PLEX_TOKEN: ${PLEX_TOKEN}
+      DRY_RUN: "false"
+    volumes:
+      - ./playcheck:/playcheck:ro
+      - ./tdarr-flow:/flow:ro
+      - /opt/appdata/tdarr/configs:/app/configs:ro # the flow's Radarr/Sonarr key files
+      - /opt/appdata/playcheck:/app/logs
+      - /opt/appdata/transcode/playcheck:/temp # local disk, never NFS
+      - /mnt/nfs/Media:/mnt/nfs/Media
+      - /mnt/nfs/to-delete:/mnt/nfs/to-delete
+    depends_on: [plex]
+
   # Reports new image versions to the n8n digest on the apps VM; updates nothing itself
   # (ansible role ops auto-updates the hosts.yml auto_update list weekly).
   diun:
