@@ -308,6 +308,8 @@ module.exports = async (args) => {
     if (args.dryRun) { log([src, size, newSize, secs, `dry run ok (${repair.done}); output left at ${work}`]); return { outputFileObj: { _id: work }, outputNumber: 3, variables: args.variables }; }
     return replace(newSize, secs, repair.done);
   }
+  // The playability test (stacks/gpu/playcheck) runs the flow for its repairs only.
+  if (args.repairOnly) return { outputFileObj: args.inputFileObj, outputNumber: 2, variables: args.variables };
 
   const mbMin = size / 1e6 / (dur / 60);
   // Fast path: 8-bit H.264 decoded on the iGPU. Everything else is decoded in software (the Skylake
