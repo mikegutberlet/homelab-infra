@@ -4,10 +4,11 @@
 
 | Email | From | Means | Do |
 | --- | --- | --- | --- |
-| "[Uptime Kuma] <monitor> DOWN/UP" immediately | the lab's alert Gmail account via Kuma | One of the 8 critical media monitors failed a check (Plex, Emby, Sonarr, Radarr, Prowlarr, SABnzbd, qBittorrent via PIA, Requests) | Open `status.tail9af84.ts.net`; if the whole VM is down, check Proxmox; autoheal usually fixes single containers within a minute |
+| "[Uptime Kuma] <monitor> DOWN/UP" immediately | the lab's alert Gmail account via Kuma | One of the 7 critical media monitors failed a check (Plex, Emby, Sonarr, Radarr, Prowlarr, SABnzbd, Requests). qBittorrent via PIA left this list on 2026-12-06: the tunnel drops a few times a week, the sysadmin restarts gluetun itself, and a VPN that stays down has the email below | Open `status.tail9af84.ts.net`; if the whole VM is down, check Proxmox; autoheal usually fixes single containers within a minute |
 | "[CRITICAL] <app>: login changed / API key changed / holds a stale key / failed web login(s)" at once | n8n sysadmin | The 15-minute reporter saw a credential move or 3+ failed form logins in a quarter hour; the text says whether the stored login changed | [Locked out of an app](locked-out.md) |
-| "[Homelab] The torrent VPN has been down for over 1 h" at once, then every 6 h | n8n sysadmin | gluetun has had no exit through PIA for an hour while the media VM itself is online (`VPN_DOWN_CRIT_MIN` in settings.js). Shorter drops are normal and stay a digest warning; the hourly automatic gluetun restart has already been tried. Torrents and the MAM seeding job are stopped until it is back | [Troubleshooting](troubleshooting.md), "VPN cannot connect": on 2026-11-13 PIA replaced its Vancouver servers (new addresses, port and cipher) and the tunnel stayed down for 8 days |
-| "Homelab digest <date>" at 8:00 Pacific | n8n | Yesterday's non-critical outages, Diun image updates, Scrutiny disk warnings, backup errors; or "nothing to report" | Skim; act on disk warnings and backup errors; schedule image updates as PRs |
+| "[Homelab] <what is down>" once | n8n sysadmin | Something is down and the automatic fix, if there is one, did not bring it back within about half an hour: a VM or host, the NAS or pool, a failing disk, a service that will not start, Plex signed out or missing from plex.tv for two hours, Tailscale, every indexer. One email per issue, no repeats; the summaries list it while it stays open (`EMAIL_NOW` in settings.js) | The email says what was tried; the investigator's note may follow as a second email |
+| "[Homelab] The torrent VPN has been down for over 1 h" once | n8n sysadmin | gluetun has had no exit through PIA for an hour while the media VM itself is online (`VPN_DOWN_CRIT_MIN` in settings.js). Shorter drops are normal and stay a warning in the summary; the hourly automatic gluetun restart has already been tried. Torrents and the MAM seeding job are stopped until it is back | [Troubleshooting](troubleshooting.md), "VPN cannot connect": on 2026-11-13 PIA replaced its Vancouver servers (new addresses, port and cipher) and the tunnel stayed down for 8 days |
+| "Homelab summary, <date> morning/evening: ..." at 8:00 and 20:00 Pacific | n8n sysadmin | Everything else since the last summary: what is down, what the sysadmin fixed, what is new and needs you (in full), what is still waiting on you (one line each), what cleared by itself, and one line each for image updates, pending packages and waiting restarts | Skim the subject: "all services up" and "0 new" means nothing to do |
 | healthchecks.io "RicksGarage is down" (once configured) | healthchecks.io | That host has not pinged for 10 minutes: power cut, network down, or host frozen | Physically check; see [Power outage](power-outage.md) |
 
 Instant alerts and the digest both use `smtp.gmail.com:465` with SSL, sending from the separate Gmail
@@ -49,8 +50,8 @@ paths, all POST on `http://n8n:5678` inside the apps stack or `http://192.168.1.
 | `/webhook/homelab/backup` | `homelab-backup` on any VM | `{"message": ...}` |
 | `/webhook/homelab/other` | anything else | first 300 chars of the body |
 
-Events are kept in the workflow's static data (max 500) and cleared when the 08:00 email is built.
-To test: open the workflow, click the "Every day 08:00" node, "Execute step"; expect a "nothing to
+Events are kept in the workflow's static data (max 500) and cleared when a summary email is sent.
+To test: open the workflow, click the "Every day 08:00 and 20:00" node, "Execute step"; expect a "nothing to
 report" or a grouped email within a minute.
 
 ## Dashboards

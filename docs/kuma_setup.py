@@ -37,7 +37,9 @@ MONITORS = [
     ("Prowlarr", "http://192.168.1.51:9696/ping", True, None),
     ("SABnzbd", "http://192.168.1.51:8080/", True, ["200-299", "300-399"]),
     # qBittorrent sits behind gluetun; any HTTP answer (even 403 without login) means both are up.
-    ("qBittorrent (via PIA)", "http://192.168.1.51:8085/api/v2/app/version", True, ["200-299", "300-399", "400-499"]),
+    # Not critical since 2026-12-06: the PIA tunnel drops a few times a week and the sysadmin restarts
+    # gluetun itself (12 down/up emails in two weeks); it emails when the VPN stays down for an hour.
+    ("qBittorrent (via PIA)", "http://192.168.1.51:8085/api/v2/app/version", False, ["200-299", "300-399", "400-499"]),
     ("Requests (Jellyseerr)", "http://192.168.1.51:5055/api/v1/status", True, None),
     ("Bazarr", "http://192.168.1.51:6767/", False, ["200-299", "300-399"]),
     ("Listenarr", "http://192.168.1.51:4545/", False, ["200-299", "300-399"]),

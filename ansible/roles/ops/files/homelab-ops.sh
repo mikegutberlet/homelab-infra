@@ -10,6 +10,8 @@
 #   stop <service>                  stop a crash-looping container
 #   arr-retry <sonarr|radarr> <queue id>      remove from queue (file kept) and search again
 #   arr-blocklist <sonarr|radarr> <queue id>  blocklist that release and search again
+#   arr-import <sonarr|radarr>      import the finished downloads the app holds back as "matched by ID",
+#                                   when its own manual-import check has no objection
 #   prowlarr-test <indexer id>      test an indexer, which re-enables a backed-off one
 #   docker-prune                    dangling images and build cache only
 #   remount-nas                     re-trigger the NAS automount, then recreate the services that bind it
@@ -99,6 +101,63 @@ case "$verb" in
     curl -fsS -m 20 -H "X-Api-Key: $key" -X DELETE "$base/queue/$id?$q" >/dev/null 2>&1 || { out failed "queue delete $id failed"; exit 1; }
     [ -n "$ref" ] && arr_search "$app" "$ref"
     out ok "$app queue $id '$title' removed ($q); search triggered for ${ref:-nothing}"
+    ;;
+
+  arr-import)
+    # A release whose name does not parse to the title is matched through the grab history, and the
+    # app then holds the finished download for a manual import. This does what Goobs would click:
+    # ask the app's manual-import check, and import only when every file maps to the series or movie
+    # the app grabbed it for and nothing is objected. A download that is only "not an upgrade" is
+    # removed and blocklisted (as arr-blocklist does). Anything else is left and named.
+    app=${1:-}; [ "$app" = sonarr ] || [ "$app" = radarr ] || die "app must be sonarr or radarr"
+    base=$(arr_base "$app"); key=$(arr_key "$app"); [ -n "$key" ] || die "no API key for $app"
+    log "$app"
+    queue=$(curl -fsS -m 30 -H "X-Api-Key: $key" "$base/queue?pageSize=500" 2>/dev/null) \
+      || { out failed "could not read the $app queue"; exit 1; }
+    began=$SECONDS; imported=0; removed=0; left=()
+    while IFS= read -r item; do
+      # The door is cut off at 150 s: stop taking new ones in time, the next run does the rest.
+      [ $((SECONDS - began)) -gt 95 ] && { left+=("more waiting for the next run"); break; }
+      id=$(jq -r '.id' <<<"$item"); did=$(jq -r '.downloadId // ""' <<<"$item"); title=$(jq -r '.title // "?"' <<<"$item")
+      ref=$(jq -r '.seriesId // .movieId // 0' <<<"$item")
+      [[ "$did" =~ ^[A-Za-z0-9_-]+$ && "$id" =~ ^[0-9]+$ ]] || { left+=("$title: odd download id"); continue; }
+      files=$(curl -fsS -m 30 -H "X-Api-Key: $key" "$base/manualimport?downloadId=$did&filterExistingFiles=false" 2>/dev/null) \
+        || { left+=("$title: could not read the import check"); continue; }
+      verdict=$(jq -r --argjson ref "$ref" --arg app "$app" '
+        def noupgrade: ((.rejections // []) | length > 0) and ((.rejections // []) | all((.reason // "") | test("^Not an upgrade|^Not a Custom Format upgrade"; "i")));
+        def clean: ((.rejections // []) | length == 0) and (if $app == "sonarr" then .series.id == $ref and ((.episodes // []) | length > 0) else .movie.id == $ref end);
+        if type != "array" or length == 0 then "no importable file"
+        elif all(.[]; clean) then "import"
+        elif all(.[]; noupgrade) then "noupgrade"
+        else ([.[] | (.rejections // [])[] | .reason] | unique | join("; ") | if . == "" then "a file maps to another title" else .[0:160] end) end' <<<"$files" 2>/dev/null)
+      case "$verdict" in
+        import)
+          body=$(jq -c --arg app "$app" '{name:"ManualImport", importMode:"auto", files: map(
+            {path, folderName, releaseGroup, quality, languages, indexerFlags, downloadId}
+            + (if $app == "sonarr" then {seriesId: .series.id, episodeIds: [.episodes[].id], releaseType} else {movieId: .movie.id} end))}' <<<"$files")
+          cmd=$(curl -fsS -m 30 -H "X-Api-Key: $key" -H 'Content-Type: application/json' -X POST "$base/command" -d "$body" 2>/dev/null | jq -r '.id // empty' 2>/dev/null)
+          [ -n "$cmd" ] || { left+=("$title: the import command was not accepted"); continue; }
+          state=queued
+          for _ in $(seq 20); do
+            state=$(curl -fsS -m 10 -H "X-Api-Key: $key" "$base/command/$cmd" 2>/dev/null | jq -r '.status // "?"' 2>/dev/null)
+            case "$state" in completed|failed|aborted|cancelled|orphaned) break;; esac
+            sleep 2
+          done
+          logger -t homelab-ops "arr-import $app '$title' -> $state"
+          if [ "$state" = completed ]; then imported=$((imported + 1)); else left+=("$title: import $state"); fi
+          ;;
+        noupgrade)
+          logger -t homelab-ops "arr-import $app '$title' not an upgrade: removed and blocklisted"
+          if curl -fsS -m 20 -H "X-Api-Key: $key" -X DELETE "$base/queue/$id?removeFromClient=true&blocklist=true" >/dev/null 2>&1; then removed=$((removed + 1)); else left+=("$title: could not be removed"); fi
+          ;;
+        *) left+=("$title: ${verdict:-could not read the import check}");;
+      esac
+    done < <(jq -c '(.records // [])
+      | map(select(.trackedDownloadState == "importBlocked" and ((.statusMessages // []) | map(.messages // []) | flatten | any(test("matched to (series|movie) by ID")))))
+      | .[]' <<<"$queue" 2>/dev/null)
+    detail="imported $imported, removed $removed (not an upgrade), left ${#left[@]}"
+    [ ${#left[@]} -gt 0 ] && detail="$detail: $(printf '%s | ' "${left[@]:0:6}" | cut -c1-700)"
+    out ok "$detail"
     ;;
 
   prowlarr-test)

@@ -29,6 +29,7 @@ are entered in `ansible/inventory/hosts.yml` and `proxmox-heartbeat.yml` is run.
 | Plex "Empty trash automatically after every scan" off | Plex settings (was ON; turned off 2026-10-22) |
 | Radarr / Sonarr "Unmonitor deleted" off | Already off, confirmed |
 | TrueNAS first on RicksGarage | VM 110 `onboot=1`, order 1, 120 s |
+| TrueNAS started once its USB disks are there | `playbooks/proxmox-truenas-autostart.yml`: `homelab-start-truenas.service` on RicksGarage runs once after each boot, waits up to an hour until every disk in VM 110's config exists, then runs `qm start 110`. On 2026-12-06 the enclosure's disks appeared 10 minutes after Proxmox's own start attempt, which is never repeated, and the NAS stayed off for ten hours. It only starts the VM. Log: `journalctl -t homelab-start-truenas` |
 | QEMU watchdog on every VM | tofu `watchdog` block + `watchdog` daemon from role base |
 | Heartbeat playbook ready | `playbooks/proxmox-heartbeat.yml` (URLs pending) |
 
@@ -36,6 +37,9 @@ are entered in `ansible/inventory/hosts.yml` and `proxmox-heartbeat.yml` is run.
 
 1. Press both power buttons if the BIOS setting is not done. Wait about 5 minutes.
 2. Hosts: `pvecm status` quorate; `qm list` shows 110, 201 to 205 running and 113/117 stopped.
+   If 110 is stopped: `journalctl -t homelab-start-truenas` on RicksGarage says which disks it is
+   waiting for; with all five there, `qm start 110`. While the NAS is off, `docker ps` hangs on
+   media, gpu and apps (Docker waits for wait-nas), and the sysadmin on apps is down with it.
 3. TrueNAS: pool `DeepData` ONLINE, no errors; scrub resumed if one was running; NFS answering.
 4. Each of .51, .52, .53: `findmnt /mnt/nfs` is nfs4 and `ls /mnt/nfs` is not empty;
    `systemctl is-active wait-nas docker`; `docker ps` shows everything up.

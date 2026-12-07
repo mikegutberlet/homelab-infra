@@ -3,7 +3,7 @@
 // hourly trend points). Rules live here; the decision about emails and fixes is in Decide.
 const sd = $getWorkflowStaticData('global');
 sd.last = sd.last || {}; sd.rs = sd.rs || {}; sd.trends = sd.trends || {}; sd.tdarr = sd.tdarr || {};
-sd.held = sd.held || {}; sd.rsTotal = sd.rsTotal || {}; sd.vpnDown = sd.vpnDown || {};
+sd.held = sd.held || {}; sd.rsTotal = sd.rsTotal || {}; sd.vpnDown = sd.vpnDown || {}; sd.plexUnlisted = sd.plexUnlisted || {};
 const r = $input.first().json.body || $input.first().json;
 const host = r.host;
 if (!host) return [{ json: { host: 'unknown', issues: [], ignored: true } }];
@@ -182,13 +182,34 @@ const same = (msg) => msg.replace(/\/\S+/g, '<path>').replace(/\bS\d+E\d+\b/gi, 
 const short = (x) => { let h = 5381; for (const ch of x) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0; return h.toString(36); };
 for (const app of ['sonarr', 'radarr']) {
   const a = md[app]; if (!a) continue;
-  for (const hc of a.health || []) if (hc.type === 'error' && wasError(pmd[app], hc)) add(`${app}-health:${hc.source}`, 'warning', `${app}: ${hc.message}`, hint(hc));
+  // Every indexer unavailable means nothing can be searched or grabbed: that one is critical. A
+  // single indexer in backoff is the indexer's own trouble and stays a warning (see prowlarr below).
+  for (const hc of a.health || []) if (hc.type === 'error' && wasError(pmd[app], hc)) add(`${app}-health:${hc.source}`, hc.source === 'IndexerStatusCheck' && /^All /.test(hc.message || '') ? 'critical' : 'warning', `${app}: ${hc.message}`, hint(hc));
   // A Usenet item at 0% is waiting its turn in SABnzbd's queue (SABnzbd shows every slot as
   // "Downloading"), not stuck: it fails by itself when the articles are gone. 2026-11-11: 46 such
   // items were blocklisted after the outage aged a 283-item queue past STUCK_BLOCKLIST_H.
   const waiting = (q) => q.protocol === 'usenet' && q.tdstate === 'downloading' && q.tds === 'ok' && q.size && q.sizeleft === q.size;
-  const stuck = (a.stuck || []).filter((q) => !waiting(q));
-  if (stuck.length > S.QUEUE_CRIT) add(`${app}-queue`, 'critical', `${app}: ${stuck.length} queue items stuck or failed`, stuck.slice(0, 5).map((q) => q.title).join('; '));
+  const notWaiting = (a.stuck || []).filter((q) => !waiting(q));
+  if (notWaiting.length > S.QUEUE_WARN) add(`${app}-queue`, 'warning', `${app}: ${notWaiting.length} queue items stuck or failed`, notWaiting.slice(0, 5).map((q) => q.title).join('; '));
+  // Finished downloads held back as "matched by ID": the release name did not parse to the title,
+  // the app's own grab history did, and the app then waits for a manual import for good. One issue
+  // for all of them, with the arr-import fix (the door imports what the app's manual-import check
+  // accepts, removes what is "not an upgrade", and leaves the rest). A download that
+  // IMPORT_TRIES finished runs have left behind goes back to its own line below, for Goobs.
+  sd.importSeen = sd.importSeen || {};
+  const seenKey = (q) => `${host}:${app}:${q.id}`;
+  for (const k of Object.keys(sd.importSeen)) if (k.startsWith(`${host}:${app}:`) && !notWaiting.some((q) => seenKey(q) === k)) delete sd.importSeen[k];
+  const byId = (q) => q.tdstate === 'importBlocked' && /matched to (series|movie) by ID/i.test((q.messages || []).join(' '));
+  const autoImport = (q) => {
+    if (!S.AUTO_IMPORT || !byId(q)) return false;
+    if (!sd.importSeen[seenKey(q)]) sd.importSeen[seenKey(q)] = now;
+    return (sd.fixlog || []).filter((f) => f.key === `${host}:${app}-import` && f.status !== 'started' && f.t >= sd.importSeen[seenKey(q)]).length < S.IMPORT_TRIES;
+  };
+  const stuck = notWaiting.filter((q) => !autoImport(q));
+  const toImport = notWaiting.filter((q) => !stuck.includes(q) && (q.age_h || 0) >= S.IMPORT_AFTER_H);
+  if (toImport.length) add(`${app}-import`, 'warning', `${app}: ${toImport.length} download(s) wait for a manual import (matched by ID)`,
+    `${toImport.slice(0, 5).map((q) => q.title).join('; ')}${toImport.length > 5 ? `; and ${toImport.length - 5} more` : ''}. The sysadmin imports the ones ${app}'s own import check accepts`,
+    { verb: 'arr-import', target: app });
   const groups = new Map();
   for (const q of stuck) {
     const msg = (q.messages || []).join(' | ');
@@ -225,8 +246,9 @@ if (md.prowlarr) {
   for (const hc of md.prowlarr.health || []) if (hc.type === 'error') add(`prowlarr-health:${hc.source}`, 'warning', `prowlarr: ${hc.message}`, hc.source);
   for (const ix of md.prowlarr.stuck || []) {
     const till = ix.disabled_till ? Date.parse(ix.disabled_till) : 0;
-    const major = /gingadaddy|nzbgeek|nzbplanet/i.test(ix.name);
-    add(`prowlarr-indexer:${ix.indexer_id}`, major ? 'critical' : 'warning', `prowlarr: indexer ${ix.name} disabled by backoff`, `until ${fmtT(till)}; last failure ${ix.failures ? fmtT(Date.parse(ix.failures)) : '?'}`, till && till < now ? { verb: 'prowlarr-test', target: String(ix.indexer_id) } : null);
+    // Never critical: it is the indexer's own server (GingaDADDY's 504s raised 25 alert emails in two
+    // weeks of 2026-12), the others cover the searches, and the re-test below brings it back.
+    add(`prowlarr-indexer:${ix.indexer_id}`, 'warning', `prowlarr: indexer ${ix.name} disabled by backoff`, `until ${fmtT(till)}; last failure ${ix.failures ? fmtT(Date.parse(ix.failures)) : '?'}`, till && till < now ? { verb: 'prowlarr-test', target: String(ix.indexer_id) } : null);
   }
 }
 if (md.sabnzbd) {
@@ -286,9 +308,15 @@ if (px && px.answering) {
   const on = S.PLEX_REMOTE ? { verb: 'plex-remote-on', target: 'plex' } : null;
   if (!px.token || (px.sign_in && px.sign_in !== 'ok')) add('plex-signin', 'critical', `Plex is signed out of plex.tv (${px.sign_in || 'no token'})`, 'Apps cannot find it or log in; sign in again from Plex Web on the LAN (http://192.168.1.52:32400/web > Settings > General). Nothing is fixed from here');
   else if (S.PLEX_REMOTE && px.publish === false) add('plex-remote', 'critical', 'Plex Remote Access is switched off', 'plex.tv stops listing the server after a while, and then the Roku and other apps cannot find it, at home too', on);
-  // One plex.tv answer without the server can be a blip: critical (and a re-publish) from the second.
-  else if (px.listed === false && pp.listed !== false) add('plex-listed', 'warning', 'plex.tv does not list Plex (Tahoe) as a server', 'Apps that find servers through plex.tv see nothing; re-published if it is still missing at the next check');
-  else if (px.listed === false) add('plex-listed', 'critical', 'plex.tv does not list Plex (Tahoe) as a server', 'The Roku and other apps that find servers through plex.tv see nothing', on);
+  // plex.tv drops the server for about half an hour most mornings (Starlink's carrier NAT; a
+  // re-publish changes nothing and it comes back by itself), so that is a warning. Past
+  // PLEX_UNLISTED_CRIT_MIN it is critical and gets the re-publish.
+  else if (px.listed === false) {
+    if (!sd.plexUnlisted[host]) sd.plexUnlisted[host] = now;
+    if (now - sd.plexUnlisted[host] < S.PLEX_UNLISTED_CRIT_MIN * 60e3) add('plex-listed', 'warning', 'plex.tv does not list Plex (Tahoe) as a server', `Since ${fmtT(sd.plexUnlisted[host])}. Usually the short daily drop behind Starlink's carrier NAT, which clears by itself; critical after ${dur(S.PLEX_UNLISTED_CRIT_MIN * 60e3)}`);
+    else add('plex-listed', 'critical', `plex.tv has not listed Plex (Tahoe) as a server since ${fmtT(sd.plexUnlisted[host])}`, 'The Roku and other apps that find servers through plex.tv see nothing', on);
+  }
+  if (px.listed !== false) delete sd.plexUnlisted[host];
   // A device Plex keeps turning away (401) holds a sign-in plex.tv no longer issues; only signing out
   // and in on that device fixes it (the Roku, 2026-10-25). Three or more in two reports in a row,
   // so one wrong PIN is not a warning. 127.0.0.1 is a remote app coming in through the Plex relay.
