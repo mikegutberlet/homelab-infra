@@ -6,7 +6,7 @@ Idempotent: every setting is read first and only written when it differs. Nothin
 
   qBittorrent  skip executable file types in every torrent, bind to tun0 (second belt under
                gluetun's firewall), anonymous mode on, local peer discovery off; queue 10
-               downloads / 15 uploads / 25 active, stop seeding after 12 h without an upload
+               downloads / 100 uploads / 200 active, stop seeding after 12 h without an upload
   SABnzbd      abort a job whose archive holds an executable (unwanted extensions)
   Prowlarr     tag `vpn` + HTTP indexer proxy gluetun:8888 on every torrent indexer (searches and
                .torrent fetches leave through PIA), FlareSolverr at http://gluetun:8191 (it shares
@@ -92,9 +92,12 @@ def qbit():
         # Queue (2026-10-27): 5 downloads / 15 active let dead magnets block every healthy torrent,
         # and finished torrents queued for seeding never ran their 3-day limit, so they never left.
         # A torrent that uploads nothing for 12 h now counts as done seeding.
+        # 2026-12-15: 25 active is a hard cap that also counts idle torrents. 21 stuck downloads
+        # held 21 slots, so 47 of 51 finished MyAnonamouse books sat queued and gained no seeding
+        # time towards MAM's 72 h rule. 200 leaves room for every long-seeding book.
         "max_active_downloads": 10,
-        "max_active_uploads": 15,
-        "max_active_torrents": 25,
+        "max_active_uploads": 100,
+        "max_active_torrents": 200,
         "max_inactive_seeding_time_enabled": True,
         "max_inactive_seeding_time": 720,
     }

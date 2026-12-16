@@ -28,8 +28,10 @@ to have. Public trackers only. Never a cam, telesync or screener; nothing below 
   qBittorrent's previous default `/downloads` was not a mounted path.
 - qBittorrent: port fixed to gluetun's forwarded PIA port (58253 at setup; gluetun re-pushes
   it on reconnect), re-announce on address change, UPnP off, encryption *preferred* (value 0;
-  1 would force it and shrink public swarms), DHT/PEX on, queue 10 downloads / 15 uploads /
-  25 active with slow torrents not counted (5/10/15 until 2026-10-27), POSIX disk IO (the default memory-mapped IO
+  1 would force it and shrink public swarms), DHT/PEX on, queue 10 downloads / 100 uploads /
+  200 active with slow torrents not counted (5/10/15 until 2026-10-27, 10/15/25 until 2026-12-15: the
+  active cap also counts idle torrents, so stuck downloads left finished MyAnonamouse books queued
+  and not seeding), POSIX disk IO (the default memory-mapped IO
   misbehaves on NFS). Since 2026-10-26 (see *Safety*): bound to `tun0`, anonymous mode on,
   LSD off, executable file types skipped.
 - Dead torrents (2026-10-27): the 3-seeder minimum is a tracker scrape and often stale, so many
