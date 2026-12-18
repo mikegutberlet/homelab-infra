@@ -1,0 +1,77 @@
+# SABnzbd behind the edge proxy (2026-12-16). SABnzbd 5.2.0 arrived with the nightly auto-update
+# and answers "External internet access denied" to every web UI request that carries
+# X-Forwarded-For while verify_xff_header is off. Traefik on the edge VM always sends that header,
+# and sabnzbd.ini still had verify_xff_header = 0 from the older versions (5.2 defaults to on).
+# This turns it on and names the edge VM as the only proxy whose header is believed, so SABnzbd
+# sees TSDProxy's Docker address as the client, which counts as local like the edge VM did before.
+# SABnzbd is stopped while the file changes (it rewrites the file on exit, and both settings are
+# closed to the API). Sonarr, Radarr and the other API users send no such header and never broke.
+# Run from the Mac:
+#
+#   ansible-playbook playbooks/sabnzbd-proxy-trust.yml --check   # report only, no stop
+#   ansible-playbook playbooks/sabnzbd-proxy-trust.yml
+#
+# Undo: copy sabnzbd.ini.pre-proxy-trust back over sabnzbd.ini with SABnzbd stopped.
+- name: SABnzbd believes the edge proxy's X-Forwarded-For
+  hosts: media
+  become: true
+  vars:
+    ini: "{{ appdata_root }}/sabnzbd/sabnzbd.ini"
+    settings:
+      - { key: verify_xff_header, value: "1" }
+      - { key: xff_trusted_hosts, value: "{{ hostvars['edge'].ansible_host }}," } # a list: trailing comma
+  tasks:
+    - name: What would change
+      ansible.builtin.lineinfile:
+        path: "{{ ini }}"
+        regexp: "^{{ item.key }}\\s*="
+        line: "{{ item.key }} = {{ item.value }}"
+        insertafter: '^\[misc\]'
+      loop: "{{ settings }}"
+      check_mode: true
+      register: plan
+
+    - name: Apply (SABnzbd stopped while the file changes)
+      when: not ansible_check_mode and plan is changed
+      block:
+        - name: Stop SABnzbd
+          ansible.builtin.command:
+            cmd: docker compose stop -t 60 sabnzbd
+            chdir: "{{ stacks_root }}/media"
+          changed_when: true
+
+        - name: Keep the config as it was
+          ansible.builtin.copy:
+            src: "{{ ini }}"
+            dest: "{{ ini }}.pre-proxy-trust"
+            remote_src: true
+            mode: preserve
+
+        - name: Set the two lines
+          ansible.builtin.lineinfile:
+            path: "{{ ini }}"
+            regexp: "^{{ item.key }}\\s*="
+            line: "{{ item.key }} = {{ item.value }}"
+            insertafter: '^\[misc\]'
+          loop: "{{ settings }}"
+
+        - name: Start SABnzbd
+          ansible.builtin.command:
+            cmd: docker compose start sabnzbd
+            chdir: "{{ stacks_root }}/media"
+          changed_when: true
+
+    - name: The web UI answers the edge VM when the request carries X-Forwarded-For, as Traefik's do
+      when: not ansible_check_mode
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:8080/sabnzbd/"
+        headers:
+          X-Forwarded-For: "100.64.0.1, 172.20.0.4" # a tailnet device, then TSDProxy
+        follow_redirects: none
+        status_code: [200, 302, 303]
+      delegate_to: edge
+      become: false
+      register: page
+      retries: 12
+      delay: 5
+      until: page is succeeded

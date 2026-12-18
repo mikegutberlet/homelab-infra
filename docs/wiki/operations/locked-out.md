@@ -61,6 +61,11 @@ Login and key are plain lines in `/opt/appdata/sabnzbd/sabnzbd.ini` (`username`,
 behind Authentik anyway), start it. A new `api_key` must be pasted into Sonarr, Radarr, Listenarr,
 Chaptarr and Homepage.
 
+"External internet access denied ... X-Forwarded-For received" on the web page (SABnzbd 5.2 and
+later): SABnzbd only accepts a proxied request when `verify_xff_header = 1` and the edge VM is in
+`xff_trusted_hosts`. `ansible-playbook playbooks/sabnzbd-proxy-trust.yml` sets both (`--check`
+first); a rebuilt or reset `sabnzbd.ini` needs it again.
+
 ## Bazarr
 
 `/opt/appdata/bazarr/config/config.yaml`, section `auth:`: set `type: null` with the container
